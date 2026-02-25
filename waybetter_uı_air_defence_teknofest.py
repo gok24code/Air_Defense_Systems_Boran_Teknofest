@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QGroupBox, QGridLayout, QComboBox, QCheckBox, QSpinBox,
     QScrollArea, QFrame,
 )
-from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QSize
+from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QSize, QThread, pyqtSignal
 from PyQt6.QtGui import (
     QPainter, QColor, QPen, QBrush, QFont, QRadialGradient,
     QLinearGradient, QImage, QPolygonF, QPixmap, QConicalGradient,
@@ -117,23 +117,22 @@ class KirmiziAlgilayici:
         self.son_konturlar: Optional[np.ndarray] = None
 
     def algila(self, kare: np.ndarray) -> List[Tuple[int, int, int, int, float, str]]:
-        """
-        Döndürülen tuple'a 6. eleman olarak 'nesne_tipi' eklendi.
-        """
         kb = self.ayarlar.cekirdek_boyut
         if kb % 2 == 0: kb += 1
         cekirdek = np.ones((kb, kb), np.uint8)
 
         # Gürültü Filtreleme
         hsv = cv2.cvtColor(kare, cv2.COLOR_BGR2HSV)
-        hsv = cv2.medianBlur(hsv, 5)
+        hsv = cv2.GaussianBlur(hsv, (5, 5), 0) # Daha yumuşak geçiş
 
         # Renk Maskeleme
         maske1 = cv2.inRange(hsv, self.ayarlar.alt1(), self.ayarlar.ust1())
         maske2 = cv2.inRange(hsv, self.ayarlar.alt2(), self.ayarlar.ust2())
         maske = maske1 | maske2
 
-        # Morfolojik Stabilizasyon
+        # --- YENİ: OBJELERİ BİRLEŞTİRME (Dilation) ---
+        # Birbirine yakın kırmızı pikselleri tek bir kütle yapmak için genişletme uyguluyoruz
+        maske = cv2.dilate(maske, cekirdek, iterations=2)
         maske = cv2.morphologyEx(maske, cv2.MORPH_OPEN, cekirdek)
         maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cekirdek)
         self.son_maske = maske
@@ -151,28 +150,17 @@ class KirmiziAlgilayici:
             if alan >= self.ayarlar.min_alan:
                 bx, by, bw, bh = cv2.boundingRect(k)
                 
-                # --- YENİ: ŞEKİL ANALİZ MANTIĞI ---
                 peri = cv2.arcLength(k, True)
-                approx = cv2.approxPolyDP(k, 0.02 * peri, True) # Köşe yaklaştırma
+                approx = cv2.approxPolyDP(k, 0.02 * peri, True)
                 kose = len(approx)
-                oran = float(bw) / bh # En-boy oranı
+                oran = float(bw) / bh
                 
                 tip = "BILINMIYOR"
-                if kose == 3:
-                    tip = "UCGEN"
-                elif kose == 4:
-                    tip = "KARE" if 0.9 <= oran <= 1.1 else "DIKDORTGEN"
-                elif 8 <= kose <= 16:
-                    tip = "DAIRE"
-                elif kose > 4:
-                    # Uçak modelleri genelde 1.5 - 3.0 arası en-boy oranına sahiptir
-                    if 1.3 < oran < 3.5:
-                        tip = "UCAK"
-                    else:
-                        tip = "KARMASIK"
-                # ---------------------------------
+                if kose == 3: tip = "UCGEN"
+                elif kose == 4: tip = "KARE" if 0.9 <= oran <= 1.1 else "DIKDORTGEN"
+                elif 8 <= kose <= 16: tip = "DAIRE"
+                elif 1.3 < oran < 3.5: tip = "UCAK"
                 
-                # Senin orijinal yapını bozmamak için veriyi ekliyoruz
                 tespitler.append((bx, by, bw, bh, alan, tip))
                 
         return tespitler
@@ -328,12 +316,10 @@ class KameraGorunumu(QWidget):
         w, h = self.width(), self.height()
 
         if self.kamera_modu and self._kare is not None:
-            olcekli = self._kare.scaled(
-                w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-            )
-            ox = (w - olcekli.width()) // 2
-            oy = (h - olcekli.height()) // 2
-            p.drawImage(ox, oy, olcekli)
+            # Görüntüyü ölçekleyerek çizmek yerine drawImage'ın hedef dikdörtgen özelliğini kullanıyoruz (daha hızlı)
+            target_rect = QRectF(0, 0, w, h)
+            source_rect = QRectF(0, 0, self._kare.width(), self._kare.height())
+            p.drawImage(target_rect, self._kare, source_rect)
             p.fillRect(0, 0, w, h, QColor(0, 0, 0, 30))
         else:
             p.fillRect(0, 0, w, h, COL_BG)
@@ -399,9 +385,11 @@ class KameraGorunumu(QWidget):
         ]
         merkez_x, merkez_y = w / 2, h / 2
         for t in tehditler_gov:
-            if self.kamera_modu:
-                tx = int(t.x * w / 640)
-                ty = int(t.y * h / 480)
+            if self.kamera_modu and self._kare is not None:
+                # Koordinatları kameradan (1280x720) ekran boyutuna oranlıyoruz
+                kw, kh = self._kare.width(), self._kare.height()
+                tx = int(t.x * w / max(kw, 1))
+                ty = int(t.y * h / max(kh, 1))
             else:
                 if not SimulasyonMotoru.goruyor_mu(t, self.azimut, self.gov):
                     continue
@@ -417,11 +405,12 @@ class KameraGorunumu(QWidget):
             if hedef.vuruldu and hedef.yok_olma_sayaci <= 0:
                 continue
 
-            if self.kamera_modu:
-                bx = int(hedef.x * w / 640)
-                by = int(hedef.y * h / 480)
-                bw = max(int(hedef.genislik * w / 640), 8)
-                bhv = max(int(hedef.yukseklik * h / 480), 8)
+            if self.kamera_modu and self._kare is not None:
+                kw, kh = self._kare.width(), self._kare.height()
+                bx = int(hedef.x * w / max(kw, 1))
+                by = int(hedef.y * h / max(kh, 1))
+                bw = max(int(hedef.genislik * w / max(kw, 1)), 8)
+                bhv = max(int(hedef.yukseklik * h / max(kh, 1)), 8)
             else:
                 if not SimulasyonMotoru.goruyor_mu(hedef, self.azimut, self.gov):
                     continue
@@ -905,6 +894,67 @@ class HSVAyarPaneli(QWidget):
         a.min_alan = self._sliderlar["Min Alan"].value()
             
 
+class KameraWorker(QThread):
+    """
+    Kamera okuma ve görüntü işleme işlemlerini ana arayüzden (GUI) 
+    bağımsız bir thread üzerinde yürüten sınıf. 
+    Bu sayede FPS maksimize edilir ve arayüz kasmaz.
+    """
+    yeni_kare_hazir = pyqtSignal(QImage, list, int, int) # qimg, tespitler, gen, yuk
+
+    def __init__(self, idx, algilayici, aynala=True):
+        super().__init__()
+        self.idx = idx
+        self.algilayici = algilayici
+        self.aynala = aynala
+        self.running = True
+        self._kamera = None
+
+    def stop(self):
+        self.running = False
+        self.wait()
+
+    def run(self):
+        # Windows'ta DSHOW backend'i genellikle daha yüksek FPS ve stabilite sağlar
+        self._kamera = cv2.VideoCapture(self.idx, cv2.CAP_DSHOW)
+        
+        # Yüksek FPS için MJPG formatını zorla
+        self._kamera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+        
+        # Çözünürlüğü 720p yap (Görüntü kalitesi için 640x480'den yükseltildi)
+        self._kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        self._kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        
+        # Maksimum FPS talebi
+        self._kamera.set(cv2.CAP_PROP_FPS, 60)
+
+        while self.running:
+            ok, kare = self._kamera.read()
+            if not ok or kare is None:
+                # Kamera bağlantısı koptuysa veya okunamıyorsa kısa bir süre bekle ve tekrar dene
+                self.msleep(100)
+                continue
+
+            if self.aynala:
+                kare = cv2.flip(kare, 1)
+
+            # Ağır olan görüntü işleme işlemini burada yapıyoruz
+            tespitler = self.algilayici.algila(kare)
+
+            # BGR -> RGB dönüşümü
+            rgb = cv2.cvtColor(kare, cv2.COLOR_BGR2RGB)
+            h, w, ch = rgb.shape
+            bytes_per_line = ch * w
+            
+            # QImage oluştur (copy() kullanıyoruz çünkü rgb verisi bir sonraki karede değişecek)
+            qimg = QImage(rgb.data, w, h, bytes_per_line, QImage.Format.Format_RGB888).copy()
+            
+            # Sinyal ile ana thread'e gönder
+            self.yeni_kare_hazir.emit(qimg, tespitler, w, h)
+
+        if self._kamera:
+            self._kamera.release()
+
 class AnaEkran(QMainWindow):
     """
     Teknofest Hava Savunma Sistemi — ana pencere.
@@ -946,8 +996,8 @@ class AnaEkran(QMainWindow):
         self._rgb_kare: Optional[np.ndarray] = None
         self._kamera_idx = 0
 
-        # Kamera
-        self.kamera: Optional[cv2.VideoCapture] = None
+        # Kamera Worker (Thread yapısı)
+        self.kamera_worker: Optional[KameraWorker] = None
         self._kamera_ac(self._kamera_idx)
 
         # Serial port attributes
@@ -976,18 +1026,35 @@ class AnaEkran(QMainWindow):
 
     # ── Kamera ──
     def _kamera_ac(self, idx: int):
-        if self.kamera is not None:
-            self.kamera.release()
-        try:
-            self.kamera = cv2.VideoCapture(idx)
-            if self.kamera.isOpened():
-                self.kamera_modu = True
-                self.kamera.set(cv2.CAP_PROP_FRAME_WIDTH,  640)
-                self.kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            else:
-                self.kamera, self.kamera_modu = None, False
-        except Exception:
-            self.kamera, self.kamera_modu = None, False
+        # Önceki worker'ı temizle
+        if self.kamera_worker is not None:
+            self.kamera_worker.stop()
+            self.kamera_worker = None
+        
+        if idx < 3: # 0, 1, 2 = Kamera indexleri
+            self.kamera_worker = KameraWorker(idx, self.algilayici, self.aynala)
+            self.kamera_worker.yeni_kare_hazir.connect(self._on_yeni_kare)
+            self.kamera_worker.start()
+            self.kamera_modu = True
+        else: # 3 = Simülasyon
+            self.kamera_modu = False
+
+    def _on_yeni_kare(self, qimg: QImage, tespitler: list, w: int, h: int):
+        """Kamera thread'inden gelen yeni kare ve tespitleri işler."""
+        if not self.kamera_modu:
+            return
+            
+        # Hedef takip güncelle (Kamera modunda)
+        self.takip.guncelle(tespitler, self.azimut, self.gov, w, h)
+        
+        # Görüntüyü ekrana yolla
+        self.goruntu.kare_ayarla(qimg)
+        
+        # Maske/Kenar/Kontur önizlemeleri (Eğer panel açıksa)
+        if self.hsv_dock.isVisible():
+            self.hsv_panel.maske_widget.image_guncelle(self.algilayici.son_maske)
+            self.hsv_panel.kenar_widget.image_guncelle(self.algilayici.son_edges)
+            self.hsv_panel.kontur_widget.image_guncelle(self.algilayici.son_konturlar)
 
     def get_available_serial_ports(self) -> List[str]:
         ports = []
@@ -1008,6 +1075,7 @@ class AnaEkran(QMainWindow):
         # Sağ panel (Kaydırılabilir Alan)
         scroll_sag = QScrollArea()
         scroll_sag.setWidgetResizable(True)
+        scroll_sag.setFixedWidth(320) # Genişliği sabitleyerek UI kaymasını engelle
         scroll_sag.setFrameShape(QFrame.Shape.NoFrame)
         scroll_sag.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll_sag.setStyleSheet("background-color: transparent;")
@@ -1307,14 +1375,9 @@ class AnaEkran(QMainWindow):
             self.durum.yarisma_basladi = False
             self.btn_baslat.setText("▶ YARIŞMA BAŞLAT")
     def _kamera_secildi(self, idx):
-        if idx == 3:  # Simülasyon
-            if self.kamera is not None:
-                self.kamera.release()
-                self.kamera = None
-            self.kamera_modu = False
-        else:
-            self._kamera_idx = idx
-            self._kamera_ac(idx)
+        self._kamera_idx = idx
+        self._kamera_ac(idx)
+
     def _hsv_toggle(self):
         self.hsv_dock.setVisible(not self.hsv_dock.isVisible())
     def _ekran_goruntusu(self):
@@ -1377,112 +1440,80 @@ class AnaEkran(QMainWindow):
         dt = simdi - self._son_zaman
         self._son_zaman = simdi
         self._kare_sayaci += 1
+        
         # FPS hesapla
         self._fps_kareler.append(simdi)
         self._fps_kareler = [t for t in self._fps_kareler if simdi - t < 1.0]
         fps = len(self._fps_kareler)
+        
         hedefler: List[Hedef] = []
-        if self.kamera_modu and self.kamera is not None:
-            self._kamera_oku()
-            # Maske önizleme güncelle
-            if self.hsv_dock.isVisible():
-                self.hsv_panel.maske_widget.image_guncelle(
-                    self.algilayici.son_maske)
-                self.hsv_panel.kenar_widget.image_guncelle(
-                    self.algilayici.son_edges)
-                self.hsv_panel.kontur_widget.image_guncelle(
-                    self.algilayici.son_konturlar)
+        if self.kamera_modu:
+            # Hedefler zaten _on_yeni_kare içinde self.takip üzerinden güncelleniyor
             hedefler = self.takip.hedefler
         else:
             self.simulasyon.guncelle(dt)
             hedefler = self.simulasyon.hedefler
+            
         # Vurulan hedeflerin animasyon sayacını düşür
         for h in hedefler:
             if h.vuruldu and h.yok_olma_sayaci > 0:
                 h.yok_olma_sayaci -= 1
+                
         # Servo açı hesapla (en uzaktaki tehdide yönel)
         furthest_threat_target = None
         if hedefler:
-            # Filter for threats that are not hit and within GOV
             eligible_threats = [
                 t for t in hedefler
                 if t.tehdit and not t.vuruldu and abs(t.aci - self.azimut) <= self.gov / 2]
             if eligible_threats:
-                # Find the furthest one (max estimated distance)
                 furthest_threat_target = max(eligible_threats, key=lambda t: t.mesafe_tahmini)
+                
         if furthest_threat_target:
             target_pan_angle = furthest_threat_target.aci
             target_tilt_angle = furthest_threat_target.yukselti_aci
             self.durum.servo_pan = target_pan_angle
             self.durum.servo_tilt = target_tilt_angle
-            # Send serial command
             if self.serial_port and self.serial_port.is_open:
                 try:
                     command = f"p-{target_tilt_angle:.1f}, y-{target_pan_angle:.1f}\n"
                     self.serial_port.write(command.encode('utf-8'))
-                    print(f"Sent: {command.strip()}") # For debugging
-                except serial.SerialException as e:
-                    print(f"Seri porta yazma hatası: {e}")
-                    self._disconnect_serial() # Disconnect on error
+                except serial.SerialException:
+                    self._disconnect_serial()
         else:
-            # If no target, send current view angles
             self.durum.servo_pan = self.azimut
-            self.durum.servo_tilt = 0.0 # Default tilt
+            self.durum.servo_tilt = 0.0
             if self.serial_port and self.serial_port.is_open:
                 try:
                     command = f"p-{self.durum.servo_tilt:.1f}, y-{self.durum.servo_pan:.1f}\n"
                     self.serial_port.write(command.encode('utf-8'))
-                    print(f"Sent default: {command.strip()}") # For debugging
-                except serial.SerialException as e:
-                    print(f"Seri porta yazma hatası: {e}")
+                except serial.SerialException:
                     self._disconnect_serial()
+                    
         # Widget güncelle
-        self.goruntu.azimut     = self.durum.servo_pan # Now reflects where the system is aiming
+        self.goruntu.azimut     = self.durum.servo_pan
         self.goruntu.gov        = self.gov
         self.goruntu.kamera_modu = self.kamera_modu
         self.goruntu._fps_gercek = fps
         self.goruntu.hedefleri_ayarla(hedefler)
-        self.radar.azimut = self.durum.servo_pan # Now reflects where the system is aiming
+        
+        self.radar.azimut = self.durum.servo_pan
         self.radar.gov    = self.gov
         self.radar.hedefleri_ayarla(hedefler)
+        
         self.durum.azimut     = self.azimut
         self.durum.gov        = self.gov
         self.durum.kamera_modu = self.kamera_modu
         self.durum.hedefleri_ayarla(hedefler)
+        
         self.goruntu.update()
         self.radar.update()
         self.durum.update()
-    def _kamera_oku(self):
-        if self.kamera is None:
-            return
-        ok, kare = self.kamera.read()
-        if not ok or kare is None:
-            self.kamera_modu = False
-            return
-        # ★ AYNALAMA — görüntüyü yatay çevir
-        if self.aynala:
-            kare = cv2.flip(kare, 1)
-        # Kırmızı nesne algılama
-        tespitler = self.algilayici.algila(kare)
-        # Hedef takip güncelle
-        self.takip.guncelle(
-            tespitler, self.azimut, self.gov,
-            kare.shape[1], kare.shape[0],)
-        # BGR → RGB → QImage
-        self._rgb_kare = cv2.cvtColor(kare, cv2.COLOR_BGR2RGB)
-        yuk, gen, kanal = self._rgb_kare.shape
-        qimg = QImage(
-            self._rgb_kare.data, gen, yuk,
-            kanal * gen, QImage.Format.Format_RGB888,)
-        self.goruntu.kare_ayarla(qimg)
+
     def closeEvent(self, event):
-        if self.kamera is not None:
-            self.kamera.release()
+        if self.kamera_worker is not None:
+            self.kamera_worker.stop()
         super().closeEvent(event)
-    def closeEvent(self, event):
-        if self.kamera is not None:
-            self.kamera.release()
-        super().closeEvent(event)
+
 # ═══════════════════════ GİRİŞ NOKTASI ════════════════════════════════
 def main():
     uygulama = QApplication(sys.argv)
