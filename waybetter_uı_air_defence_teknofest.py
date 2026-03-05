@@ -3,9 +3,11 @@ import math
 import random
 import time
 import os
-import glob # Added for serial port listing
-import serial.tools.list_ports # Added for robust serial port listing
-from dataclasses import dataclass
+from collections import deque
+from enum import Enum
+from pathlib import Path
+import serial.tools.list_ports
+from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 import cv2
@@ -18,12 +20,19 @@ from PyQt6.QtWidgets import (
     QGroupBox, QGridLayout, QComboBox, QCheckBox, QSpinBox,
     QScrollArea, QFrame,
 )
-from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QSize, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QThread, pyqtSignal
 from PyQt6.QtGui import (
     QPainter, QColor, QPen, QBrush, QFont, QRadialGradient,
-    QLinearGradient, QImage, QPolygonF, QPixmap, QConicalGradient,
-    QIcon,
+    QLinearGradient, QImage, QPolygonF, QPixmap, QIcon,
 )
+
+# YOLO koşullu import (ultralytics yüklü değilse HSV-only mod çalışır)
+try:
+    from ultralytics import YOLO
+    YOLO_MEVCUT = True
+except Exception:
+    YOLO_MEVCUT = False
+    print("[BİLGİ] ultralytics/torch yüklenemedi — YOLO algılama devre dışı, sadece HSV modu aktif")
 
 
 # ═══════════════════════════════ SABİTLER ══════════════════════════════
@@ -51,6 +60,36 @@ COL_TEXT        = QColor(0, 255, 255, 200)
 COL_PANEL      = QColor(8, 12, 18, 220)
 COL_PANEL_EDGE = QColor(0, 255, 255, 40)
 
+# Dost/Düşman renk paleti
+COL_BLUE       = QColor("#0088FF")
+COL_BLUE_DIM   = QColor(0, 136, 255, 50)
+COL_BLUE_MID   = QColor(0, 136, 255, 110)
+COL_GREEN_DIM  = QColor(0, 255, 102, 50)
+COL_GREEN_MID  = QColor(0, 255, 102, 110)
+
+
+# ── Algılama ve Seri Port Modları ──
+
+class AlgilamaModu(Enum):
+    SADECE_HSV = "Sadece HSV"
+    SADECE_YOLO = "Sadece YOLO"
+    HIBRIT = "Hibrit (YOLO+HSV)"
+
+
+class SeriModu(Enum):
+    ACI = "Açı (p-tilt, y-pan)"
+    DELTA = "Delta (dx, dy)"
+
+
+# Ön-hesaplanmış QFont nesneleri (paintEvent'te her karede yeniden oluşturmayı önler)
+_FONT_MONO_7  = QFont(FONT_MONO, 7)
+_FONT_MONO_8  = QFont(FONT_MONO, 8)
+_FONT_MONO_9  = QFont(FONT_MONO, 9)
+_FONT_MONO_9B = QFont(FONT_MONO, 9, QFont.Weight.Bold)
+_FONT_MONO_10 = QFont(FONT_MONO, 10)
+_FONT_MONO_10B = QFont(FONT_MONO, 10, QFont.Weight.Bold)
+
+
 @dataclass
 class Hedef:
     """Algılanan veya simüle edilen tek bir hedef."""
@@ -68,6 +107,14 @@ class Hedef:
     kilitli: bool = False
     vuruldu: bool = False
     yok_olma_sayaci: int = 0
+    # ── Hibrit Algılama Bilgileri ──
+    sinif: str = ""              # YOLO sınıf adı (ör. "ucak", "iha")
+    guven: float = 0.0           # YOLO güven skoru (0.0-1.0)
+    renk_sinif: str = ""         # HSV renk sınıfı: "kirmizi"/"mavi"/"yesil"
+    dost: bool = False           # True = dost (mavi/yeşil), False = düşman/bilinmiyor
+    delta_x: float = 0.0        # Merkeze piksel delta X
+    delta_y: float = 0.0        # Merkeze piksel delta Y
+    kaynak: str = "hsv"          # Algılama kaynağı: "yolo"/"hsv"/"hibrit"
     # Simülasyon
     sim_mesafe: float = 200.0
     sim_hiz: float = 0.1
@@ -81,28 +128,90 @@ class HSVAyarlari:
     """Kırmızı algılama için canlı ayarlanabilir HSV eşik değerleri."""
 
     def __init__(self):
-        # Aralık 1: düşük kırmızı (H ≈ 0°)
-        self.h1_min, self.s1_min, self.v1_min = 0,   100, 100
-        self.h1_max, self.s1_max, self.v1_max = 10,  255, 255
-        # Aralık 2: yüksek kırmızı (H ≈ 170°)
-        self.h2_min, self.s2_min, self.v2_min = 160, 100, 100
+        # Aralık 1: düşük kırmızı (H ≈ 0°) — DÜŞMAN
+        self.h1_min, self.s1_min, self.v1_min = 0,   150, 80
+        self.h1_max, self.s1_max, self.v1_max = 8,   255, 255
+        # Aralık 2: yüksek kırmızı (H ≈ 170°) — DÜŞMAN
+        self.h2_min, self.s2_min, self.v2_min = 165, 150, 80
         self.h2_max, self.s2_max, self.v2_max = 180, 255, 255
+        # Mavi aralık — DOST
+        self.mavi_h_min, self.mavi_s_min, self.mavi_v_min = 100, 150, 80
+        self.mavi_h_max, self.mavi_s_max, self.mavi_v_max = 130, 255, 255
+        # Yeşil aralık — DOST
+        self.yesil_h_min, self.yesil_s_min, self.yesil_v_min = 35, 150, 80
+        self.yesil_h_max, self.yesil_s_max, self.yesil_v_max = 85, 255, 255
         # Morfoloji & filtre
         self.cekirdek_boyut: int = 5
-        self.min_alan: int = 300
+        self.min_alan: int = 800
         self.mesafe_k: float = 15000.0  # mesafe ≈ K / √alan
+        # NMS eşik değeri (çakışan kutuları birleştirmek için)
+        self.nms_esik: float = 0.4
+        # Önbellek (çerçeve başına numpy array yaratmayı önler)
+        self._cache_gecerli = False
+        self._alt1 = np.array([0, 0, 0], dtype=np.uint8)
+        self._ust1 = np.array([0, 0, 0], dtype=np.uint8)
+        self._alt2 = np.array([0, 0, 0], dtype=np.uint8)
+        self._ust2 = np.array([0, 0, 0], dtype=np.uint8)
+        self._mavi_alt = np.array([0, 0, 0], dtype=np.uint8)
+        self._mavi_ust = np.array([0, 0, 0], dtype=np.uint8)
+        self._yesil_alt = np.array([0, 0, 0], dtype=np.uint8)
+        self._yesil_ust = np.array([0, 0, 0], dtype=np.uint8)
+
+    def _cache_guncelle(self):
+        """HSV eşik değerlerini numpy önbelleğine al."""
+        self._alt1 = np.array([self.h1_min, self.s1_min, self.v1_min], dtype=np.uint8)
+        self._ust1 = np.array([self.h1_max, self.s1_max, self.v1_max], dtype=np.uint8)
+        self._alt2 = np.array([self.h2_min, self.s2_min, self.v2_min], dtype=np.uint8)
+        self._ust2 = np.array([self.h2_max, self.s2_max, self.v2_max], dtype=np.uint8)
+        self._mavi_alt = np.array([self.mavi_h_min, self.mavi_s_min, self.mavi_v_min], dtype=np.uint8)
+        self._mavi_ust = np.array([self.mavi_h_max, self.mavi_s_max, self.mavi_v_max], dtype=np.uint8)
+        self._yesil_alt = np.array([self.yesil_h_min, self.yesil_s_min, self.yesil_v_min], dtype=np.uint8)
+        self._yesil_ust = np.array([self.yesil_h_max, self.yesil_s_max, self.yesil_v_max], dtype=np.uint8)
+        self._cache_gecerli = True
 
     def alt1(self) -> np.ndarray:
-        return np.array([self.h1_min, self.s1_min, self.v1_min])
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._alt1
 
     def ust1(self) -> np.ndarray:
-        return np.array([self.h1_max, self.s1_max, self.v1_max])
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._ust1
 
     def alt2(self) -> np.ndarray:
-        return np.array([self.h2_min, self.s2_min, self.v2_min])
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._alt2
 
     def ust2(self) -> np.ndarray:
-        return np.array([self.h2_max, self.s2_max, self.v2_max])
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._ust2
+
+    def mavi_alt(self) -> np.ndarray:
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._mavi_alt
+
+    def mavi_ust(self) -> np.ndarray:
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._mavi_ust
+
+    def yesil_alt(self) -> np.ndarray:
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._yesil_alt
+
+    def yesil_ust(self) -> np.ndarray:
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._yesil_ust
+
+    def invalidate(self):
+        """Slider değiştiğinde önbelleği geçersiz kıl."""
+        self._cache_gecerli = False
 
 class KirmiziAlgilayici:
     """
@@ -115,55 +224,350 @@ class KirmiziAlgilayici:
         self.son_maske: Optional[np.ndarray] = None
         self.son_edges: Optional[np.ndarray] = None
         self.son_konturlar: Optional[np.ndarray] = None
+        self.debug_aktif = False  # Debug görüntüleri sadece panel açıkken hesaplanır
+
+    @staticmethod
+    def _nms(kutular: List[Tuple[int, int, int, int, float, str]],
+             esik: float = 0.4) -> List[Tuple[int, int, int, int, float, str]]:
+        """Non-Maximum Suppression: Çakışan kutuları birleştirir."""
+        if not kutular:
+            return []
+
+        # Alana göre büyükten küçüğe sırala
+        kutular = sorted(kutular, key=lambda k: k[4], reverse=True)
+        secilen: List[Tuple[int, int, int, int, float, str]] = []
+
+        while kutular:
+            en_iyi = kutular.pop(0)
+            bx1, by1, bw1, bh1 = en_iyi[0], en_iyi[1], en_iyi[2], en_iyi[3]
+            kalan = []
+            for kutu in kutular:
+                bx2, by2, bw2, bh2 = kutu[0], kutu[1], kutu[2], kutu[3]
+                # IoU (Intersection over Union) hesapla
+                x_sol  = max(bx1, bx2)
+                y_ust  = max(by1, by2)
+                x_sag  = min(bx1 + bw1, bx2 + bw2)
+                y_alt  = min(by1 + bh1, by2 + bh2)
+                kesisim = max(0, x_sag - x_sol) * max(0, y_alt - y_ust)
+                birlesim = bw1 * bh1 + bw2 * bh2 - kesisim
+                iou = kesisim / max(birlesim, 1)
+                if iou < esik:
+                    kalan.append(kutu)
+                # Çakışan kutu bastırılır (eklenmez)
+            kutular = kalan
+            secilen.append(en_iyi)
+        return secilen
 
     def algila(self, kare: np.ndarray) -> List[Tuple[int, int, int, int, float, str]]:
         kb = self.ayarlar.cekirdek_boyut
         if kb % 2 == 0: kb += 1
         cekirdek = np.ones((kb, kb), np.uint8)
 
-        # Gürültü Filtreleme
-        hsv = cv2.cvtColor(kare, cv2.COLOR_BGR2HSV)
-        hsv = cv2.GaussianBlur(hsv, (5, 5), 0) # Daha yumuşak geçiş
+        # Gürültü Filtreleme — önce bulanıklaştır sonra HSV'ye çevir
+        bulanik = cv2.GaussianBlur(kare, (5, 5), 0)
+        hsv = cv2.cvtColor(bulanik, cv2.COLOR_BGR2HSV)
 
         # Renk Maskeleme
         maske1 = cv2.inRange(hsv, self.ayarlar.alt1(), self.ayarlar.ust1())
         maske2 = cv2.inRange(hsv, self.ayarlar.alt2(), self.ayarlar.ust2())
         maske = maske1 | maske2
 
-        # --- YENİ: OBJELERİ BİRLEŞTİRME (Dilation) ---
-        # Birbirine yakın kırmızı pikselleri tek bir kütle yapmak için genişletme uyguluyoruz
-        maske = cv2.dilate(maske, cekirdek, iterations=2)
-        maske = cv2.morphologyEx(maske, cv2.MORPH_OPEN, cekirdek)
-        maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cekirdek)
+        # Morfoloji: Önce OPEN (küçük gürültü temizle), sonra CLOSE (boşluk doldur), sonra DILATE (birleştir)
+        maske = cv2.morphologyEx(maske, cv2.MORPH_OPEN, cekirdek, iterations=2)
+        maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cekirdek, iterations=3)
+        maske = cv2.dilate(maske, cekirdek, iterations=1)
         self.son_maske = maske
 
-        # Kenar ve Kontur Belirleme
-        self.son_edges = cv2.Canny(maske, 50, 150)
-        konturlar, _ = cv2.findContours(maske, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-        self.son_konturlar = np.zeros_like(kare)
-        cv2.drawContours(self.son_konturlar, konturlar, -1, (0, 255, 0), 2)
+        # Debug görüntüleri sadece panel açıkken hesapla (performans)
+        if self.debug_aktif:
+            self.son_edges = cv2.Canny(maske, 50, 150)
+            konturlar, _ = cv2.findContours(maske, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            self.son_konturlar = np.zeros_like(kare)
+            cv2.drawContours(self.son_konturlar, konturlar, -1, (0, 255, 0), 2)
+        else:
+            konturlar, _ = cv2.findContours(maske, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            self.son_edges = None
+            self.son_konturlar = None
 
         tespitler = []
         for k in konturlar:
             alan = cv2.contourArea(k)
             if alan >= self.ayarlar.min_alan:
                 bx, by, bw, bh = cv2.boundingRect(k)
-                
+
+                # En-boy oranı filtresi — çok aşırı şekiller genelde gürültüdür
+                oran = float(bw) / max(bh, 1)
+                if oran > 6.0 or oran < 0.15:
+                    continue
+
                 peri = cv2.arcLength(k, True)
                 approx = cv2.approxPolyDP(k, 0.02 * peri, True)
                 kose = len(approx)
-                oran = float(bw) / bh
-                
+
+                # Doluluk oranı — kontur kutusunun ne kadarı dolu
+                doluluk = alan / max(bw * bh, 1)
+                if doluluk < 0.2:
+                    continue  # Çok seyrek — muhtemelen gürültü
+
                 tip = "BILINMIYOR"
                 if kose == 3: tip = "UCGEN"
                 elif kose == 4: tip = "KARE" if 0.9 <= oran <= 1.1 else "DIKDORTGEN"
                 elif 8 <= kose <= 16: tip = "DAIRE"
                 elif 1.3 < oran < 3.5: tip = "UCAK"
-                
+
                 tespitler.append((bx, by, bw, bh, alan, tip))
-                
+
+        # NMS uygula — çakışan kutuları birleştir
+        tespitler = self._nms(tespitler, self.ayarlar.nms_esik)
+
         return tespitler
+
+
+# ═══════════════════ RENK DOĞRULAYICI ══════════════════════════════════
+
+class RenkDogrulayici:
+    """
+    YOLO tespit bölgesinde (ROI) HSV renk doğrulaması yapar.
+    Kırmızı = düşman, Mavi/Yeşil = dost olarak sınıflandırır.
+    """
+
+    def __init__(self, hsv_ayar: HSVAyarlari):
+        self.ayarlar = hsv_ayar
+        self.min_piksel_orani = 0.15  # En az %15 piksel eşleşmeli
+
+    def siniflandir(self, kare: np.ndarray, bx: int, by: int,
+                    bw: int, bh: int) -> str:
+        """
+        ROI bölgesindeki baskın rengi belirler.
+        Döndürür: 'kirmizi', 'mavi', 'yesil' veya 'bilinmiyor'
+        """
+        h_frame, w_frame = kare.shape[:2]
+
+        # ROI sınırlarını kırp (frame dışına taşmayı önle)
+        x1 = max(0, bx)
+        y1 = max(0, by)
+        x2 = min(w_frame, bx + bw)
+        y2 = min(h_frame, by + bh)
+
+        if x2 - x1 < 5 or y2 - y1 < 5:
+            return "bilinmiyor"
+
+        roi = kare[y1:y2, x1:x2]
+        hsv_roi = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        toplam_piksel = max(hsv_roi.shape[0] * hsv_roi.shape[1], 1)
+
+        # Kırmızı kontrol (iki aralık)
+        m1 = cv2.inRange(hsv_roi, self.ayarlar.alt1(), self.ayarlar.ust1())
+        m2 = cv2.inRange(hsv_roi, self.ayarlar.alt2(), self.ayarlar.ust2())
+        kirmizi_oran = (cv2.countNonZero(m1) + cv2.countNonZero(m2)) / toplam_piksel
+
+        # Mavi kontrol
+        mavi_m = cv2.inRange(hsv_roi, self.ayarlar.mavi_alt(), self.ayarlar.mavi_ust())
+        mavi_oran = cv2.countNonZero(mavi_m) / toplam_piksel
+
+        # Yeşil kontrol
+        yesil_m = cv2.inRange(hsv_roi, self.ayarlar.yesil_alt(), self.ayarlar.yesil_ust())
+        yesil_oran = cv2.countNonZero(yesil_m) / toplam_piksel
+
+        # En yüksek oranı bul
+        oranlar = {"kirmizi": kirmizi_oran, "mavi": mavi_oran, "yesil": yesil_oran}
+        en_yuksek = max(oranlar, key=oranlar.get)
+
+        if oranlar[en_yuksek] >= self.min_piksel_orani:
+            return en_yuksek
+        return "bilinmiyor"
+
+
+# ═══════════════════ YOLO ALGILAYICI ═══════════════════════════════════
+
+class YoloAlgilayici:
+    """
+    YOLOv8 tabanlı nesne algılayıcı.
+    Model dosyası (best.pt) bulunamazsa veya ultralytics yüklü değilse
+    zarif biçimde devre dışı kalır.
+    """
+
+    def __init__(self, model_yolu: str = "best.pt", guven_esik: float = 0.5):
+        self.model = None
+        self.guven_esik = guven_esik
+        self.sinif_isimleri: dict = {}
+        self._yukle(model_yolu)
+
+    def _yukle(self, yol: str):
+        if not YOLO_MEVCUT:
+            print("[UYARI] ultralytics yüklü değil — YOLO devre dışı")
+            return
+        yol_p = Path(yol)
+        if not yol_p.exists():
+            print(f"[UYARI] YOLO model bulunamadı: {yol} — YOLO devre dışı")
+            return
+        try:
+            import torch
+            cihaz = "cuda:0" if torch.cuda.is_available() else "cpu"
+            self.model = YOLO(str(yol_p))
+            self.model.to(cihaz)
+            self.sinif_isimleri = self.model.names or {}
+            print(f"[YOLO] Model yüklendi: {yol} | Cihaz: {cihaz} | "
+                  f"Sınıflar: {list(self.sinif_isimleri.values())}")
+        except Exception as e:
+            print(f"[HATA] YOLO model yüklenemedi: {e}")
+            self.model = None
+
+    @property
+    def hazir(self) -> bool:
+        return self.model is not None
+
+    def algila(self, kare: np.ndarray) -> List[Tuple]:
+        """
+        YOLO ile nesne algılama.
+        Döndürür: [(bx, by, bw, bh, alan, sinif_adi, guven), ...]
+        """
+        if not self.hazir:
+            return []
+        try:
+            sonuclar = self.model.predict(
+                kare, conf=self.guven_esik, verbose=False, stream=False
+            )
+            tespitler: List[Tuple] = []
+            for r in sonuclar:
+                if r.boxes is None:
+                    continue
+                for kutu in r.boxes:
+                    coords = kutu.xyxy[0].cpu().numpy().astype(int)
+                    x1, y1, x2, y2 = coords
+                    bw = x2 - x1
+                    bh = y2 - y1
+                    if bw < 5 or bh < 5:
+                        continue
+                    cls_id = int(kutu.cls[0])
+                    sinif_adi = self.sinif_isimleri.get(cls_id, f"sinif_{cls_id}")
+                    guven = float(kutu.conf[0])
+                    alan = float(bw * bh)
+                    tespitler.append((x1, y1, bw, bh, alan, sinif_adi, guven))
+            return tespitler
+        except Exception as e:
+            print(f"[YOLO HATA] Algılama hatası: {e}")
+            return []
+
+
+# ═══════════════════ HİBRİT ALGILAYICI ════════════════════════════════
+
+class HibritAlgilayici:
+    """
+    YOLO + HSV hibrit algılama orkestratörü.
+    Üç mod destekler:
+      • SADECE_HSV  — Mevcut HSV kırmızı algılama (YOLO olmadan çalışır)
+      • SADECE_YOLO — Sadece YOLO + renk doğrulama
+      • HIBRIT      — YOLO birincil, HSV yedek (en güçlü mod)
+    
+    Tespit formatı (9-tuple):
+      (bx, by, bw, bh, alan, tip/sinif, guven, renk_sinif, kaynak)
+    """
+
+    def __init__(self, hsv_ayar: HSVAyarlari,
+                 yolo: Optional[YoloAlgilayici] = None,
+                 renk: Optional[RenkDogrulayici] = None,
+                 mod: AlgilamaModu = AlgilamaModu.SADECE_HSV):
+        self.hsv_algilayici = KirmiziAlgilayici(hsv_ayar)
+        self.yolo = yolo
+        self.renk = renk
+        self.mod = mod
+        self._hsv_ayar = hsv_ayar
+
+    # ── Debug property proxy'leri (HSV paneli için) ──
+    @property
+    def debug_aktif(self):
+        return self.hsv_algilayici.debug_aktif
+
+    @debug_aktif.setter
+    def debug_aktif(self, v):
+        self.hsv_algilayici.debug_aktif = v
+
+    @property
+    def son_maske(self):
+        return self.hsv_algilayici.son_maske
+
+    @property
+    def son_edges(self):
+        return self.hsv_algilayici.son_edges
+
+    @property
+    def son_konturlar(self):
+        return self.hsv_algilayici.son_konturlar
+
+    def algila(self, kare: np.ndarray) -> List[Tuple]:
+        """Ana algılama metodu — moda göre yönlendirir."""
+        if self.mod == AlgilamaModu.SADECE_HSV:
+            return self._sadece_hsv(kare)
+        elif self.mod == AlgilamaModu.SADECE_YOLO:
+            return self._sadece_yolo(kare)
+        else:
+            return self._hibrit(kare)
+
+    def _sadece_hsv(self, kare: np.ndarray) -> List[Tuple]:
+        """Sadece HSV algılama — tüm kırmızı tespitler tehdit."""
+        hsv_sonuc = self.hsv_algilayici.algila(kare)
+        return [
+            (bx, by, bw, bh, alan, tip, 1.0, "kirmizi", "hsv")
+            for bx, by, bw, bh, alan, tip in hsv_sonuc
+        ]
+
+    def _sadece_yolo(self, kare: np.ndarray) -> List[Tuple]:
+        """Sadece YOLO algılama — hız gerektiren durumlar için."""
+        if not self.yolo or not self.yolo.hazir:
+            return []
+        # HSV debug paneli açıksa arka planda maske hesapla
+        if self.hsv_algilayici.debug_aktif:
+            self.hsv_algilayici.algila(kare)
+        yolo_sonuc = self.yolo.algila(kare)
+        sonuclar: List[Tuple] = []
+        for bx, by, bw, bh, alan, sinif, guven in yolo_sonuc:
+            renk = self.renk.siniflandir(kare, bx, by, bw, bh) if self.renk else "bilinmiyor"
+            sonuclar.append((bx, by, bw, bh, alan, sinif, guven, renk, "yolo"))
+        return sonuclar
+
+    def _hibrit(self, kare: np.ndarray) -> List[Tuple]:
+        """
+        Hibrit mod — en güçlü algılama:
+        1. YOLO ile nesne algıla
+        2. Her YOLO tespitini HSV renk doğrulamasıyla zenginleştir
+        3. YOLO'nun kaçırdığı kırmızı nesneleri HSV ile bul (yedek)
+        """
+        sonuclar: List[Tuple] = []
+
+        # 1. YOLO tespitleri — birincil algılama
+        if self.yolo and self.yolo.hazir:
+            yolo_sonuc = self.yolo.algila(kare)
+            for bx, by, bw, bh, alan, sinif, guven in yolo_sonuc:
+                renk = (self.renk.siniflandir(kare, bx, by, bw, bh)
+                        if self.renk else "bilinmiyor")
+                sonuclar.append((bx, by, bw, bh, alan, sinif, guven, renk, "hibrit"))
+
+        # 2. HSV yedek algılama — YOLO ile örtüşmeyen kırmızı nesneler
+        hsv_sonuc = self.hsv_algilayici.algila(kare)
+        for bx, by, bw, bh, alan, tip in hsv_sonuc:
+            ortusme = False
+            for s in sonuclar:
+                iou = self._iou(bx, by, bw, bh, s[0], s[1], s[2], s[3])
+                if iou > 0.3:
+                    ortusme = True
+                    break
+            if not ortusme:
+                sonuclar.append((bx, by, bw, bh, alan, tip, 0.8, "kirmizi", "hsv"))
+
+        return sonuclar
+
+    @staticmethod
+    def _iou(x1, y1, w1, h1, x2, y2, w2, h2) -> float:
+        """Intersection over Union hesapla."""
+        xa = max(x1, x2)
+        ya = max(y1, y2)
+        xb = min(x1 + w1, x2 + w2)
+        yb = min(y1 + h1, y2 + h2)
+        kesisim = max(0, xb - xa) * max(0, yb - ya)
+        birlesim = w1 * h1 + w2 * h2 - kesisim
+        return kesisim / max(birlesim, 1)
+
 
 # ═══════════════════════ HEDEF TAKİP MOTORU ════════════════════════════
 
@@ -173,8 +577,8 @@ class HedefTakipMotoru:
     def __init__(self, hsv_ayar: HSVAyarlari):
         self.hedefler: List[Hedef] = []
         self._id = 0
-        self.maks_kayip = 15
-        self.esleme_mesafe = 130
+        self.maks_kayip = 10
+        self.esleme_mesafe = 80
         self._hsv = hsv_ayar
 
     def guncelle(self, tespitler, azimut, gov, gen, yuk):
@@ -199,7 +603,14 @@ class HedefTakipMotoru:
                 hedef.yukseklik = t[3]
                 hedef.alan      = t[4]
                 hedef.kayip_kare = 0
-                hedef.tehdit    = True   # Kırmızı nesne = tehdit
+                # Hibrit algılama bilgilerini güncelle
+                renk = t[7] if len(t) > 7 else "kirmizi"
+                hedef.renk_sinif = renk
+                hedef.dost = renk in ("mavi", "yesil")
+                hedef.tehdit = (renk == "kirmizi")
+                hedef.sinif = t[5] if len(t) > 5 else ""
+                hedef.guven = t[6] if len(t) > 6 else 0.0
+                hedef.kaynak = t[8] if len(t) > 8 else "hsv"
                 hedef.aci = self._px_aci(hedef.x, azimut, gov, gen)
                 hedef.yukselti_aci = self._px_yukselti(hedef.y, yuk)
                 hedef.mesafe_tahmini = self._mesafe(t[4])
@@ -214,13 +625,19 @@ class HedefTakipMotoru:
                 continue
             self._id += 1
             cx, cy = t[0] + t[2] // 2, t[1] + t[3] // 2
+            renk = t[7] if len(t) > 7 else "kirmizi"
             yeni = Hedef(
                 id=self._id, x=cx, y=cy,
                 genislik=t[2], yukseklik=t[3], alan=t[4],
                 mesafe_tahmini=self._mesafe(t[4]),
                 aci=self._px_aci(cx, azimut, gov, gen),
                 yukselti_aci=self._px_yukselti(cy, yuk),
-                tehdit=True,  # Kırmızı nesne = tehdit
+                tehdit=(renk == "kirmizi"),
+                sinif=t[5] if len(t) > 5 else "",
+                guven=t[6] if len(t) > 6 else 0.0,
+                renk_sinif=renk,
+                dost=renk in ("mavi", "yesil"),
+                kaynak=t[8] if len(t) > 8 else "hsv",
             )
             self.hedefler.append(yeni)
 
@@ -272,8 +689,6 @@ class SimulasyonMotoru:
 
     @staticmethod
     def goruyor_mu(h, azimut, gov):
-        return abs(h.aci - azimut) <= gov / 2.0
-
         return abs(h.aci - azimut) <= gov / 2.0
 
 
@@ -362,8 +777,10 @@ class KameraGorunumu(QWidget):
         p.setPen(QPen(COL_CYAN, 1.5))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPolygon(pts)
+        # Nişangah dış halka — kamera modunda geçici olarak küçült (görünürlük için)
+        halka_r = 55 if self.kamera_modu else 70
         p.setPen(QPen(COL_CYAN_DIM, 1))
-        p.drawEllipse(QPointF(cx, cy), 70, 70)
+        p.drawEllipse(QPointF(cx, cy), halka_r, halka_r)
 
     def _hud_cerceve(self, p, w, h):
         p.setPen(QPen(COL_CYAN_MID, 2))
@@ -420,7 +837,13 @@ class KameraGorunumu(QWidget):
                 bw = int(hedef.sim_boyut * 2)
                 bhv = int(hedef.sim_boyut * 2)
 
-            renk = COL_RED if hedef.tehdit else COL_CYAN
+            # Renk: kırmızı=düşman, mavi/yeşil=dost, bilinmiyor=cyan
+            if hedef.dost:
+                renk = COL_BLUE if hedef.renk_sinif == "mavi" else COL_GREEN
+            elif hedef.tehdit:
+                renk = COL_RED
+            else:
+                renk = COL_CYAN
             kilitli = hedef.id == self._kilitli_id
 
             # Simülasyonda parlayan gövde
@@ -464,8 +887,8 @@ class KameraGorunumu(QWidget):
 
             # Kilitli hedef: nişan çizgisi + "KİLİTLİ" yazısı
             if kilitli:
-                p.setPen(QPen(COL_AMBER, 1)) # Solid line for text border
-                p.setFont(QFont(FONT_MONO, 9, QFont.Weight.Bold))
+                p.setPen(QPen(COL_AMBER, 1))
+                p.setFont(_FONT_MONO_9B)
                 p.drawText(sol, ust - 30, "► KİLİTLİ ◄")
 
             # Tehdit halkaları
@@ -479,20 +902,36 @@ class KameraGorunumu(QWidget):
                         int((dn + i * 90) * 16), int(35 * 16),
                     )
 
-            # Etiket
+            # Etiket (dost/düşman + YOLO bilgisi)
             p.setPen(QPen(renk, 1))
-            p.setFont(QFont(FONT_MONO, 8))
-            et = f"THD-{hedef.id:03d}" if hedef.tehdit else f"OBJ-{hedef.id:03d}"
+            p.setFont(_FONT_MONO_8)
+            if hedef.dost:
+                et = f"DST-{hedef.id:03d}"
+            elif hedef.tehdit:
+                et = f"THD-{hedef.id:03d}"
+            else:
+                et = f"OBJ-{hedef.id:03d}"
+            # YOLO sınıf ve güven bilgisi
+            if hedef.sinif:
+                et += f" [{hedef.sinif}]"
+            if hedef.guven > 0:
+                et += f" {hedef.guven:.0%}"
             p.drawText(sol, ust - 14, et)
-            bl = f"{hedef.aci:.1f}°"
-            p.drawText(sol, alt + 16, bl)
+            p.drawText(sol, alt + 16, f"{hedef.aci:.1f}°")
+            # Mesafe bilgisi
+            p.drawText(sol, alt + 30, f"{hedef.mesafe_tahmini:.0f}m")
+            # Delta bilgisi (kilitli hedefte göster)
+            if kilitli and (hedef.delta_x != 0 or hedef.delta_y != 0):
+                p.drawText(sol, alt + 44,
+                           f"Δx:{hedef.delta_x:.0f} Δy:{hedef.delta_y:.0f}")
 
     def _telemetri(self, p, w, h):
-        p.setFont(QFont(FONT_MONO, 10))
+        p.setFont(_FONT_MONO_10)
         p.setPen(QPen(COL_TEXT, 1))
         x0, y0 = 18, 28
         mod = "KAMERA" if self.kamera_modu else "SİMÜLASYON"
         ts = sum(1 for t in self._hedefler if t.tehdit)
+        ds = sum(1 for t in self._hedefler if t.dost)
         gov_t = sum(1 for t in self._hedefler
                     if t.tehdit and abs(t.aci - self.azimut) <= self.gov / 2)
         kilit_str = f"THD-{self._kilitli_id:03d}" if self._kilitli_id else "YOK"
@@ -501,7 +940,7 @@ class KameraGorunumu(QWidget):
             f"AZİMUT    {self.azimut:06.2f}°",
             f"GÖV       {self.gov:.0f}°",
             f"ARALIK    {MIN_AZIMUT:.0f}° — {MAX_AZIMUT:.0f}°",
-            f"HEDEF     {len(self._hedefler)}  ({ts} TEHDİT)",
+            f"HEDEF     {len(self._hedefler)}  ({ts} THD / {ds} DST)",
             f"GÖV THD   {gov_t}",
             f"KİLİT     {kilit_str}",
             f"FPS       {self._fps_gercek:.0f}",
@@ -510,7 +949,7 @@ class KameraGorunumu(QWidget):
 
         # Alt kerteriz
         p.setPen(QPen(COL_CYAN_MID, 1))
-        p.setFont(QFont(FONT_MONO, 8))
+        p.setFont(_FONT_MONO_8)
         cy = h - 20
         yg = self.gov / 2
         for do in range(-30, 31, 10):
@@ -610,6 +1049,9 @@ class RadarWidget(QWidget):
             if h.tehdit:
                 rk = COL_RED if grn else COL_RED_MID
                 nr = 5 if grn else 3
+            elif h.dost:
+                rk = COL_BLUE if grn else COL_BLUE_DIM
+                nr = 4 if grn else 2.5
             else:
                 rk = COL_CYAN if grn else COL_CYAN_DIM
                 nr = 4 if grn else 2.5
@@ -636,7 +1078,7 @@ class RadarWidget(QWidget):
 
         # Yön etiketleri
         p.setPen(QPen(COL_TEXT, 1))
-        p.setFont(QFont(FONT_MONO, 7))
+        p.setFont(_FONT_MONO_7)
         for et, ac in [("İLERİ", MERKEZ_AZIMUT), ("0°", MIN_AZIMUT), ("135°", MAX_AZIMUT)]:
             ea3 = math.radians(157.5 - ac)
             p.drawText(int(cx + (r + 13) * math.cos(ea3) - 10),
@@ -728,14 +1170,15 @@ class DurumPaneli(QWidget):
         p.drawRect(1, 1, w - 2, h - 2)
 
         p.setPen(QPen(COL_CYAN, 1))
-        p.setFont(QFont(FONT_MONO, 10, QFont.Weight.Bold))
+        p.setFont(_FONT_MONO_10B)
         p.drawText(12, 20, "◆ SİSTEM DURUMU")
         p.setPen(QPen(COL_PANEL_EDGE, 1))
         p.drawLine(10, 28, w - 10, 28)
 
-        p.setFont(QFont(FONT_MONO, 9))
+        p.setFont(_FONT_MONO_9)
         toplam = len(self._hedefler)
         ts = sum(1 for t in self._hedefler if t.tehdit)
+        ds = sum(1 for t in self._hedefler if t.dost)
         gi = sum(1 for t in self._hedefler if abs(t.aci - self.azimut) <= self.gov / 2)
         gt = sum(1 for t in self._hedefler
                  if t.tehdit and abs(t.aci - self.azimut) <= self.gov / 2)
@@ -754,9 +1197,9 @@ class DurumPaneli(QWidget):
             ("TAKİP",         f"{toplam} NESNE",        COL_CYAN),
             ("GÖV İÇİ",      f"{gi}",                  COL_CYAN),
             ("TEHDİT",        f"{ts}",                  COL_RED if ts else COL_GREEN),
+            ("DOST",          f"{ds}",                   COL_BLUE if ds else COL_CYAN),
             ("GÖV THD",       f"{gt}",                  COL_RED if gt else COL_GREEN),
             ("İMHA",          f"{self.imha_sayisi}",    COL_GREEN),
-            ("NAMLU AZM",     f"{self.azimut:.1f}°",   COL_CYAN),
             ("SERVO PAN",     f"{self.servo_pan:.1f}°", COL_AMBER),
             ("SERVO TİLT",    f"{self.servo_tilt:.1f}°",COL_AMBER),
             ("SÜRE",          sure,                     COL_AMBER),
@@ -892,6 +1335,7 @@ class HSVAyarPaneli(QWidget):
 
         a.cekirdek_boyut = self._sliderlar["Çekirdek"].value()
         a.min_alan = self._sliderlar["Min Alan"].value()
+        a.invalidate()  # Numpy önbelleğini geçersiz kıl
             
 
 class KameraWorker(QThread):
@@ -909,6 +1353,7 @@ class KameraWorker(QThread):
         self.aynala = aynala
         self.running = True
         self._kamera = None
+        self._isleniyor = False  # Kare düşürme bayrağı
 
     def stop(self):
         self.running = False
@@ -917,13 +1362,23 @@ class KameraWorker(QThread):
     def run(self):
         # Windows'ta DSHOW backend'i genellikle daha yüksek FPS ve stabilite sağlar
         self._kamera = cv2.VideoCapture(self.idx, cv2.CAP_DSHOW)
+        if not self._kamera.isOpened():
+            # Fallback: DSHOW olmadan dene
+            self._kamera = cv2.VideoCapture(self.idx)
         
+        if not self._kamera.isOpened():
+            print(f"[HATA] Kamera {self.idx} açılamadı!")
+            return
+
         # Yüksek FPS için MJPG formatını zorla
         self._kamera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
         
-        # Çözünürlüğü 720p yap (Görüntü kalitesi için 640x480'den yükseltildi)
+        # Çözünürlüğü 720p yap
         self._kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         self._kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        
+        # Dahili kamera arabellek boyutunu küçült (gecikmeyi azaltır)
+        self._kamera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         
         # Maksimum FPS talebi
         self._kamera.set(cv2.CAP_PROP_FPS, 60)
@@ -931,14 +1386,13 @@ class KameraWorker(QThread):
         while self.running:
             ok, kare = self._kamera.read()
             if not ok or kare is None:
-                # Kamera bağlantısı koptuysa veya okunamıyorsa kısa bir süre bekle ve tekrar dene
-                self.msleep(100)
+                self.msleep(50)
                 continue
 
             if self.aynala:
                 kare = cv2.flip(kare, 1)
 
-            # Ağır olan görüntü işleme işlemini burada yapıyoruz
+            # Görüntü işleme (ağır kısım)
             tespitler = self.algilayici.algila(kare)
 
             # BGR -> RGB dönüşümü
@@ -946,7 +1400,7 @@ class KameraWorker(QThread):
             h, w, ch = rgb.shape
             bytes_per_line = ch * w
             
-            # QImage oluştur (copy() kullanıyoruz çünkü rgb verisi bir sonraki karede değişecek)
+            # QImage oluştur
             qimg = QImage(rgb.data, w, h, bytes_per_line, QImage.Format.Format_RGB888).copy()
             
             # Sinyal ile ana thread'e gönder
@@ -985,7 +1439,19 @@ class AnaEkran(QMainWindow):
 
         # Motorlar
         self.hsv_ayar   = HSVAyarlari()
-        self.algilayici = KirmiziAlgilayici(self.hsv_ayar)
+        self.renk_dogrulayici = RenkDogrulayici(self.hsv_ayar)
+        self.yolo_algilayici = YoloAlgilayici(
+            model_yolu=os.path.join(os.path.dirname(__file__), "best.pt"),
+            guven_esik=0.5,
+        )
+        self.algilama_modu = AlgilamaModu.SADECE_HSV
+        self.seri_modu = SeriModu.ACI
+        self.algilayici = HibritAlgilayici(
+            self.hsv_ayar,
+            self.yolo_algilayici,
+            self.renk_dogrulayici,
+            self.algilama_modu,
+        )
         self.takip      = HedefTakipMotoru(self.hsv_ayar)
         self.simulasyon = SimulasyonMotoru(adet=14)
 
@@ -993,7 +1459,6 @@ class AnaEkran(QMainWindow):
         self.gov         = VARSAYILAN_GOV
         self.kamera_modu = False
         self.aynala      = True   # kamera aynalama
-        self._rgb_kare: Optional[np.ndarray] = None
         self._kamera_idx = 0
 
         # Kamera Worker (Thread yapısı)
@@ -1014,10 +1479,14 @@ class AnaEkran(QMainWindow):
         self._hsv_dock_olustur()
         self._stil_uygula()
 
-        # FPS sayacı
-        self._fps_kareler: list = []
+        # FPS sayacı (deque ile daha verimli)
+        self._fps_kareler: deque = deque(maxlen=120)
         self._son_zaman  = time.time()
         self._kare_sayaci = 0
+
+        # Seri port gönderim hız sınırı (max 20Hz ~ 50ms aralık)
+        self._son_seri_gonderim = 0.0
+        self._SERI_MIN_ARALIK = 0.05  # 50ms = 20Hz
 
         # Zamanlayıcı ~60 FPS
         self._zamanlayici = QTimer(self)
@@ -1051,7 +1520,9 @@ class AnaEkran(QMainWindow):
         self.goruntu.kare_ayarla(qimg)
         
         # Maske/Kenar/Kontur önizlemeleri (Eğer panel açıksa)
-        if self.hsv_dock.isVisible():
+        panel_gorunur = self.hsv_dock.isVisible()
+        self.algilayici.debug_aktif = panel_gorunur
+        if panel_gorunur:
             self.hsv_panel.maske_widget.image_guncelle(self.algilayici.son_maske)
             self.hsv_panel.kenar_widget.image_guncelle(self.algilayici.son_edges)
             self.hsv_panel.kontur_widget.image_guncelle(self.algilayici.son_konturlar)
@@ -1139,9 +1610,7 @@ class AnaEkran(QMainWindow):
         # Aynalama
         self.chk_aynala = QCheckBox("Kamera Aynala")
         self.chk_aynala.setChecked(True)
-        self.chk_aynala.stateChanged.connect(
-            lambda v: setattr(self, 'aynala', v == Qt.CheckState.Checked.value)
-        )
+        self.chk_aynala.stateChanged.connect(self._aynala_degisti)
         sag.addWidget(self.chk_aynala)
 
         # Kamera seçimi
@@ -1152,6 +1621,41 @@ class AnaEkran(QMainWindow):
         self.kamera_combo.currentIndexChanged.connect(self._kamera_secildi)
         kam_yer.addWidget(self.kamera_combo)
         sag.addLayout(kam_yer)
+
+        # ── Algılama modu seçimi ──
+        lb_alg = QLabel("◆ ALGILAMA AYARLARI")
+        lb_alg.setObjectName("bolumBaslik")
+        sag.addWidget(lb_alg)
+
+        alg_yer = QHBoxLayout()
+        alg_yer.addWidget(QLabel("Mod:"))
+        self.algilama_combo = QComboBox()
+        self.algilama_combo.addItems([m.value for m in AlgilamaModu])
+        self.algilama_combo.currentIndexChanged.connect(self._algilama_modu_degisti)
+        alg_yer.addWidget(self.algilama_combo)
+        sag.addLayout(alg_yer)
+
+        # YOLO güven eşiği
+        yolo_yer = QHBoxLayout()
+        yolo_yer.addWidget(QLabel("YOLO Güven:"))
+        self.yolo_guven_slider = QSlider(Qt.Orientation.Horizontal)
+        self.yolo_guven_slider.setRange(10, 95)
+        self.yolo_guven_slider.setValue(50)
+        self.yolo_guven_slider.valueChanged.connect(self._yolo_guven_degisti)
+        yolo_yer.addWidget(self.yolo_guven_slider)
+        self.yolo_guven_lbl = QLabel("50%")
+        self.yolo_guven_lbl.setFixedWidth(35)
+        yolo_yer.addWidget(self.yolo_guven_lbl)
+        sag.addLayout(yolo_yer)
+
+        # YOLO durum etiketi
+        yolo_hazir = self.yolo_algilayici.hazir
+        self.yolo_durum_lbl = QLabel(
+            "YOLO: HAZIR ✓" if yolo_hazir else "YOLO: DEVRE DIŞI ✗")
+        self.yolo_durum_lbl.setStyleSheet(
+            "color: #00FF66; font-weight: bold;" if yolo_hazir
+            else "color: #FF6666; font-weight: bold;")
+        sag.addWidget(self.yolo_durum_lbl)
 
         # Ekran göürntüsü
         btn_ss = QPushButton("📸 EKRAN GÖRÜNTÜSÜ (F5)")
@@ -1189,6 +1693,15 @@ class AnaEkran(QMainWindow):
         self.baud_rate_spinbox.valueChanged.connect(self._baud_rate_changed)
         baud_rate_layout.addWidget(self.baud_rate_spinbox)
         vbox_serial.addLayout(baud_rate_layout)
+
+        # Seri haberleşme modu
+        seri_mod_yer = QHBoxLayout()
+        seri_mod_yer.addWidget(QLabel("Mod:"))
+        self.seri_mod_combo = QComboBox()
+        self.seri_mod_combo.addItems([m.value for m in SeriModu])
+        self.seri_mod_combo.currentIndexChanged.connect(self._seri_modu_degisti)
+        seri_mod_yer.addWidget(self.seri_mod_combo)
+        vbox_serial.addLayout(seri_mod_yer)
 
         # Connect/Disconnect Buttons
         serial_btn_layout = QHBoxLayout()
@@ -1334,6 +1847,12 @@ class AnaEkran(QMainWindow):
 
     # ══════════════════ OLAYLAR ══════════════════
 
+    def _aynala_degisti(self, v):
+        """Aynalama değiştiğinde hem ana değişkeni hem worker'ı güncelle."""
+        self.aynala = (v == Qt.CheckState.Checked.value)
+        if self.kamera_worker is not None:
+            self.kamera_worker.aynala = self.aynala
+
     def _gov_degisti(self, v):
         self.gov = float(v)
         self.gov_oku.setText(f"GÖV {self.gov:.0f}°")
@@ -1344,13 +1863,18 @@ class AnaEkran(QMainWindow):
         # Hedef listesini al
         hedefler = self.takip.hedefler if self.kamera_modu else self.simulasyon.hedefler
         
-        # Vurulmamış tehditleri filtrele
-        adaylar = [h for h in hedefler if h.tehdit and not h.vuruldu]
+        # GÖV içindeki vurulmamış tehditleri filtrele
+        adaylar = [
+            h for h in hedefler
+            if h.tehdit and not h.vuruldu
+            and abs(h.aci - self.azimut) <= self.gov / 2
+        ]
         
         if adaylar:
-            en_uzak = max(adaylar, key=lambda h: h.mesafe_tahmini)
-            en_uzak.vuruldu = True
-            en_uzak.yok_olma_sayaci = 45  # Animasyon süresi
+            # EN YAKIN tehdidi vur (öncelikli tehdit — en yakın, en tehlikeli)
+            en_yakin = min(adaylar, key=lambda h: h.mesafe_tahmini)
+            en_yakin.vuruldu = True
+            en_yakin.yok_olma_sayaci = 45  # Animasyon süresi
             self.durum.imha_sayisi += 1
 
         # Seri port açıksa "ateş" komutu gönder
@@ -1377,6 +1901,27 @@ class AnaEkran(QMainWindow):
     def _kamera_secildi(self, idx):
         self._kamera_idx = idx
         self._kamera_ac(idx)
+
+    def _algilama_modu_degisti(self, idx):
+        """Algılama modunu değiştir (HSV / YOLO / Hibrit)."""
+        modlar = list(AlgilamaModu)
+        if idx < len(modlar):
+            self.algilama_modu = modlar[idx]
+            self.algilayici.mod = self.algilama_modu
+            print(f"[MOD] Algılama modu: {self.algilama_modu.value}")
+
+    def _yolo_guven_degisti(self, v):
+        """YOLO güven eşiğini güncelle."""
+        self.yolo_guven_lbl.setText(f"{v}%")
+        if self.yolo_algilayici:
+            self.yolo_algilayici.guven_esik = v / 100.0
+
+    def _seri_modu_degisti(self, idx):
+        """Seri haberleşme modunu değiştir (Açı / Delta)."""
+        modlar = list(SeriModu)
+        if idx < len(modlar):
+            self.seri_modu = modlar[idx]
+            print(f"[SERİ] Haberleşme modu: {self.seri_modu.value}")
 
     def _hsv_toggle(self):
         self.hsv_dock.setVisible(not self.hsv_dock.isVisible())
@@ -1441,9 +1986,10 @@ class AnaEkran(QMainWindow):
         self._son_zaman = simdi
         self._kare_sayaci += 1
         
-        # FPS hesapla
+        # FPS hesapla (deque: eski kayıtları temizle)
         self._fps_kareler.append(simdi)
-        self._fps_kareler = [t for t in self._fps_kareler if simdi - t < 1.0]
+        while self._fps_kareler and simdi - self._fps_kareler[0] > 1.0:
+            self._fps_kareler.popleft()
         fps = len(self._fps_kareler)
         
         hedefler: List[Hedef] = []
@@ -1459,33 +2005,46 @@ class AnaEkran(QMainWindow):
             if h.vuruldu and h.yok_olma_sayaci > 0:
                 h.yok_olma_sayaci -= 1
                 
-        # Servo açı hesapla (en uzaktaki tehdide yönel)
-        furthest_threat_target = None
+        # Servo açı hesapla (EN YAKIN tehdide yönel — öncelikli tehdit)
+        oncelikli_hedef = None
         if hedefler:
-            eligible_threats = [
+            uygun_tehditler = [
                 t for t in hedefler
                 if t.tehdit and not t.vuruldu and abs(t.aci - self.azimut) <= self.gov / 2]
-            if eligible_threats:
-                furthest_threat_target = max(eligible_threats, key=lambda t: t.mesafe_tahmini)
+            if uygun_tehditler:
+                oncelikli_hedef = min(uygun_tehditler, key=lambda t: t.mesafe_tahmini)
                 
-        if furthest_threat_target:
-            target_pan_angle = furthest_threat_target.aci
-            target_tilt_angle = furthest_threat_target.yukselti_aci
-            self.durum.servo_pan = target_pan_angle
-            self.durum.servo_tilt = target_tilt_angle
-            if self.serial_port and self.serial_port.is_open:
-                try:
-                    command = f"p-{target_tilt_angle:.1f}, y-{target_pan_angle:.1f}\n"
-                    self.serial_port.write(command.encode('utf-8'))
-                except serial.SerialException:
-                    self._disconnect_serial()
+        if oncelikli_hedef:
+            target_pan = oncelikli_hedef.aci
+            target_tilt = oncelikli_hedef.yukselti_aci
+            self.durum.servo_pan = target_pan
+            self.durum.servo_tilt = target_tilt
         else:
-            self.durum.servo_pan = self.azimut
-            self.durum.servo_tilt = 0.0
-            if self.serial_port and self.serial_port.is_open:
+            target_pan = self.azimut
+            target_tilt = 0.0
+            self.durum.servo_pan = target_pan
+            self.durum.servo_tilt = target_tilt
+
+        # Delta hata hesapla (kilitli hedef varsa, frame merkezine göre piksel farkı)
+        delta_x, delta_y = 0.0, 0.0
+        if oncelikli_hedef and self.kamera_modu:
+            frame_w = self.goruntu._kare.width() if self.goruntu._kare else 1280
+            frame_h = self.goruntu._kare.height() if self.goruntu._kare else 720
+            delta_x = oncelikli_hedef.x - frame_w / 2.0
+            delta_y = oncelikli_hedef.y - frame_h / 2.0
+            oncelikli_hedef.delta_x = delta_x
+            oncelikli_hedef.delta_y = delta_y
+
+        # Seri port gönderimi (throttle: max 20Hz)
+        if self.serial_port and self.serial_port.is_open:
+            if simdi - self._son_seri_gonderim >= self._SERI_MIN_ARALIK:
                 try:
-                    command = f"p-{self.durum.servo_tilt:.1f}, y-{self.durum.servo_pan:.1f}\n"
+                    if self.seri_modu == SeriModu.DELTA:
+                        command = f"dx-{delta_x:.0f}, dy-{delta_y:.0f}\n"
+                    else:
+                        command = f"p-{target_tilt:.1f}, y-{target_pan:.1f}\n"
                     self.serial_port.write(command.encode('utf-8'))
+                    self._son_seri_gonderim = simdi
                 except serial.SerialException:
                     self._disconnect_serial()
                     
