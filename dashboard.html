@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BORAN C2 — Hava Savunma Komuta Kontrol</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&family=Exo+2:wght@300;400;600&display=swap');
+
+  :root {
+    --bg-void:      #020508;
+    --bg-deep:      #040c10;
+    --bg-panel:     #061218;
+    --bg-card:      #081820;
+    --border-dim:   #0d3040;
+    --border-glow:  #0a7a9a;
+    --accent-cyan:  #00d4ff;
+    --accent-green: #00ff88;
+    --accent-red:   #ff2244;
+    --accent-amber: #ffaa00;
+    --accent-white: #c8e8f0;
+    --text-dim:     #3a6070;
+    --text-mid:     #5a90a8;
+    --text-bright:  #a0d8e8;
+    --scan-line:    rgba(0, 212, 255, 0.03);
+    --glow-cyan:    0 0 8px #00d4ff66, 0 0 20px #00d4ff22;
+    --glow-red:     0 0 8px #ff224466, 0 0 20px #ff224422;
+    --glow-green:   0 0 8px #00ff8866, 0 0 20px #00ff8822;
+    --glow-amber:   0 0 8px #ffaa0066, 0 0 20px #ffaa0022;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg-void);
+    color: var(--text-bright);
+    font-family: 'Share Tech Mono', monospace;
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  #topbar {
+    height: 42px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border-glow);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    flex-shrink: 0;
+  }
+
+  .topbar-brand {
+    font-family: 'Orbitron', monospace;
+    font-weight: 900;
+    font-size: 16px;
+    letter-spacing: 6px;
+    color: var(--accent-cyan);
+    text-shadow: 0 0 8px #00d4ff66;
+  }
+
+  .topbar-brand span { color: var(--accent-red); }
+
+  .topbar-center {
+    font-size: 10px;
+    letter-spacing: 3px;
+    color: var(--text-mid);
+    text-transform: uppercase;
+  }
+
+  .topbar-right {
+    display: flex;
+    gap: 20px;
+    align-items: center;
+    font-size: 10px;
+  }
+
+  .status-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-mid);
+  }
+
+  .dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--accent-green);
+    box-shadow: 0 0 8px #00ff8866;
+    animation: pulse-dot 2s infinite;
+  }
+
+  .dot.red { background: var(--accent-red); box-shadow: 0 0 8px #ff224466; }
+  .dot.amber { background: var(--accent-amber); box-shadow: 0 0 8px #ffaa0066; animation: pulse-dot 0.5s infinite; }
+
+  @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+  #clock {
+    font-family: 'Orbitron', monospace;
+    font-size: 13px;
+    color: var(--accent-cyan);
+    letter-spacing: 2px;
+  }
+
+  #main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 320px;
+    gap: 0;
+    overflow: hidden;
+  }
+
+  #content-section {
+    position: relative;
+    background: #000;
+    overflow: auto;
+    padding: 20px;
+  }
+
+  #right-panel {
+    background: var(--bg-panel);
+    border-left: 1px solid var(--border-glow);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-glow) transparent;
+  }
+
+  .panel-section {
+    border-bottom: 1px solid var(--border-dim);
+    padding: 12px 14px;
+  }
+
+  .section-title {
+    font-family: 'Orbitron', monospace;
+    font-size: 9px;
+    letter-spacing: 3px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    margin-bottom: 10px;
+  }
+
+  #system-info {
+    background: var(--bg-card);
+    border: 1px solid var(--border-dim);
+    border-radius: 2px;
+    padding: 10px;
+    font-size: 10px;
+    line-height: 1.6;
+    color: var(--accent-cyan);
+  }
+
+  .info-row {
+    display: flex;
+    justify-content: space-between;
+    margin: 4px 0;
+    border-bottom: 1px solid var(--border-dim);
+  }
+
+  .info-row:last-child { border-bottom: none; }
+  .info-label { color: var(--text-dim); }
+  .info-value { color: var(--accent-cyan); font-weight: bold; }
+
+  #calibration-panel {
+    background: var(--bg-card);
+    border: 1px solid var(--border-dim);
+    padding: 10px;
+    border-radius: 2px;
+  }
+
+  .slider-group {
+    margin: 8px 0;
+  }
+
+  .slider-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 9px;
+    color: var(--text-dim);
+    margin-bottom: 3px;
+  }
+
+  .slider-label span:last-child {
+    color: var(--accent-cyan);
+  }
+
+  input[type=range] {
+    width: 100%;
+    cursor: pointer;
+  }
+
+  .ctrl-btn {
+    padding: 8px 6px;
+    border: 1px solid var(--border-glow);
+    background: transparent;
+    color: var(--accent-cyan);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 9px;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    cursor: pointer;
+    border-radius: 2px;
+    transition: all 0.15s;
+    width: 100%;
+    margin: 4px 0;
+  }
+
+  .ctrl-btn:hover { background: rgba(0,212,255,0.08); }
+
+  #fire-btn {
+    width: 100%;
+    padding: 12px;
+    border: 2px solid var(--accent-red);
+    background: transparent;
+    color: var(--accent-red);
+    font-family: 'Orbitron', monospace;
+    font-size: 14px;
+    font-weight: 900;
+    letter-spacing: 4px;
+    cursor: pointer;
+    margin: 8px 0;
+    text-transform: uppercase;
+    transition: all 0.1s;
+  }
+
+  #fire-btn:disabled {
+    border-color: var(--text-dim);
+    color: var(--text-dim);
+    cursor: not-allowed;
+  }
+
+  #fire-btn:not(:disabled):hover {
+    background: rgba(255,34,68,0.15);
+  }
+
+  #fire-btn:not(:disabled):active {
+    background: rgba(255,34,68,0.4);
+    transform: scale(0.98);
+  }
+
+  .status-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-dim);
+    padding: 10px;
+    margin: 8px 0;
+    border-radius: 2px;
+  }
+
+  .status-text {
+    font-size: 11px;
+    color: var(--accent-amber);
+    margin: 4px 0;
+  }
+
+  .status-text.ok { color: var(--accent-green); }
+  .status-text.error { color: var(--accent-red); }
+
+  h2 {
+    color: var(--accent-cyan);
+    font-size: 14px;
+    margin: 10px 0;
+    letter-spacing: 2px;
+  }
+
+  #device-status {
+    color: var(--accent-green);
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+
+<!-- TOP BAR -->
+<div id="topbar">
+  <div class="topbar-brand">BOR<span>A</span>N</div>
+  <div class="topbar-center">ÇELİKKUBBE HAVA SAVUNMA SİSTEMİ · KOMUTAˌ KONTROL</div>
+  <div class="topbar-right">
+    <div class="status-dot"><span class="dot" id="sys-dot"></span> SİSTEM</div>
+    <div id="clock">--:--:--</div>
+  </div>
+</div>
+
+<!-- ANA LAYOUT -->
+<div id="main">
+
+  <!-- SOL ALAN - İÇERİK -->
+  <div id="content-section">
+    <h2>🖥️ SİSTEM DURUMU</h2>
+    <div id="system-info">
+      <div class="info-row">
+        <span class="info-label">DURUM</span>
+        <span class="info-value" id="device-status">HAZIR ✓</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">KAMERA</span>
+        <span class="info-value" id="camera-info">KAM-0 (1280×720)</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">FPS</span>
+        <span class="info-value" id="fps-info">--</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">MOD</span>
+        <span class="info-value" id="mode-info">YAPISALCI</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">SERVO PAN</span>
+        <span class="info-value" id="servo-pan-info">0.0°</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">SERVO TILT</span>
+        <span class="info-value" id="servo-tilt-info">0.0°</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">HEDEF SAYISI</span>
+        <span class="info-value" id="target-count-info">0</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">İMHA SAYISI</span>
+        <span class="info-value" id="destroyed-count-info">0</span>
+      </div>
+    </div>
+
+    <h2>⚡ ATEŞ KONTROL</h2>
+    <button id="fire-btn" disabled onclick="fireTrigger()">ATEŞ</button>
+    <button class="ctrl-btn" onclick="resetTargets()">SIFIRLA</button>
+
+    <h2>📡 KALİBRASYON VERİLERİ</h2>
+    <div id="calibration-panel">
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>PAN MİN</span>
+          <span id="pan-min-val">0.0</span>
+        </div>
+        <input type="range" id="pan-min" min="0" max="135" value="0" step="0.5" oninput="updateCalibration()">
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>PAN MAX</span>
+          <span id="pan-max-val">135.0</span>
+        </div>
+        <input type="range" id="pan-max" min="0" max="180" value="135" step="0.5" oninput="updateCalibration()">
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>TILT MİN</span>
+          <span id="tilt-min-val">-30.0</span>
+        </div>
+        <input type="range" id="tilt-min" min="-60" max="0" value="-30" step="0.5" oninput="updateCalibration()">
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>TILT MAX</span>
+          <span id="tilt-max-val">30.0</span>
+        </div>
+        <input type="range" id="tilt-max" min="0" max="90" value="30" step="0.5" oninput="updateCalibration()">
+      </div>
+      <button class="ctrl-btn" onclick="saveCalibration()">KALİBRASYON KAYDET</button>
+      <button class="ctrl-btn" onclick="loadCalibration()">KALİBRASYON YÜKLE</button>
+    </div>
+
+    <h2>🎚️ PID AYARLARI</h2>
+    <div id="calibration-panel">
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>Kp (Orantı)</span>
+          <span id="kp-val">0.40</span>
+        </div>
+        <input type="range" id="kp-slider" min="0" max="2" value="0.4" step="0.01" oninput="updatePID()">
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>Ki (İntegral)</span>
+          <span id="ki-val">0.02</span>
+        </div>
+        <input type="range" id="ki-slider" min="0" max="0.5" value="0.02" step="0.001" oninput="updatePID()">
+      </div>
+      <div class="slider-group">
+        <div class="slider-label">
+          <span>Kd (Türev)</span>
+          <span id="kd-val">0.15</span>
+        </div>
+        <input type="range" id="kd-slider" min="0" max="1" value="0.15" step="0.01" oninput="updatePID()">
+      </div>
+      <button class="ctrl-btn" onclick="savePID()">PID KAYDET</button>
+    </div>
+
+  </div>
+
+  <!-- SAĞ PANEL -->
+  <div id="right-panel">
+    <div class="panel-section">
+      <div class="section-title">HEDEF BİLGİSİ</div>
+      <div class="status-card">
+        <div id="target-info" class="status-text">Hedef Algılanmadı</div>
+        <div class="info-row" style="border:none; margin-top:4px;">
+          <span class="info-label">KONUM</span>
+          <span class="info-value" id="target-pos">--</span>
+        </div>
+        <div class="info-row" style="border:none;">
+          <span class="info-label">ALAN (px²)</span>
+          <span class="info-value" id="target-area">--</span>
+        </div>
+        <div class="info-row" style="border:none;">
+          <span class="info-label">GÜVEN</span>
+          <span class="info-value" id="target-conf">--</span>
+        </div>
+        <div class="info-row" style="border:none;">
+          <span class="info-label">KIRMIZI %</span>
+          <span class="info-value red" id="target-red">--</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title">SERİ PORT</div>
+      <div class="status-card">
+        <div class="status-text" id="serial-status">Bağlı Değil</div>
+        <button class="ctrl-btn" onclick="connectSerial()" id="serial-btn">BAĞLAN</button>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title">ALGILAMa MODU</div>
+      <div class="status-card">
+        <select id="detection-mode" onchange="changeDetectionMode()" style="width:100%; padding:6px; background:#0a1a1a; color:#00d4ff; border:1px solid #0a7a9a;">
+          <option value="hsv">Sadece HSV</option>
+          <option value="yolo">Sadece YOLO</option>
+          <option value="hybrid" selected>Hibrit (YOLO+HSV)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="panel-section" style="flex:1">
+      <div class="section-title">GÜNLÜK</div>
+      <div id="event-log" style="font-size:9px; line-height:1.8; overflow-y:auto; max-height:200px; color:var(--text-bright);">
+        <div style="color:var(--accent-green);">[00:00:00] Sistem başlatıldı</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API_URL = 'http://localhost:5000/api';
+
+function updateClock() {
+  const now = new Date();
+  const t = now.toTimeString().slice(0,8);
+  document.getElementById('clock').textContent = t;
+}
+setInterval(updateClock, 1000);
+
+async function fetchSystemStatus() {
+  try {
+    const res = await fetch(`${API_URL}/status`);
+    if (res.ok) {
+      const data = await res.json();
+      updateUI(data);
+    }
+  } catch (e) {
+    console.log('API hatası:', e);
+  }
+}
+
+function updateUI(data) {
+  if (!data) return;
+
+  document.getElementById('device-status').textContent = data.system_status || 'HAZIR ✓';
+  document.getElementById('camera-info').textContent = data.camera_name || 'KAM-0';
+  document.getElementById('fps-info').textContent = (data.fps || 0);
+  document.getElementById('mode-info').textContent = (data.mode || 'YAPISALCI').toUpperCase();
+  document.getElementById('servo-pan-info').textContent = (data.servo_pan || 0).toFixed(1) + '°';
+  document.getElementById('servo-tilt-info').textContent = (data.servo_tilt || 0).toFixed(1) + '°';
+  document.getElementById('target-count-info').textContent = data.target_count || 0;
+  document.getElementById('destroyed-count-info').textContent = data.destroyed_count || 0;
+
+  if (data.target) {
+    const t = data.target;
+    document.getElementById('target-info').textContent = '✓ KİLİTLENDİ';
+    document.getElementById('target-info').className = 'status-text ok';
+    document.getElementById('target-pos').textContent = `X:${Math.round(t.x)} Y:${Math.round(t.y)}`;
+    document.getElementById('target-area').textContent = Math.round(t.area);
+    document.getElementById('target-conf').textContent = (parseFloat(t.conf)*100).toFixed(0) + '%';
+    document.getElementById('target-red').textContent = t.red_pct + '%';
+    document.getElementById('fire-btn').disabled = false;
+  } else {
+    document.getElementById('target-info').textContent = 'Hedef Algılanmadı';
+    document.getElementById('target-info').className = 'status-text';
+    document.getElementById('fire-btn').disabled = true;
+  }
+}
+
+function fireTrigger() {
+  fetch(`${API_URL}/fire`, { method: 'POST' });
+  addLog('ATEŞ KOMUTU GÖNDERİLDİ');
+}
+
+function resetTargets() {
+  fetch(`${API_URL}/reset`, { method: 'POST' });
+  addLog('Sistem sıfırlandı');
+}
+
+function updateCalibration() {
+  const data = {
+    servo_pan_min: parseFloat(document.getElementById('pan-min').value),
+    servo_pan_max: parseFloat(document.getElementById('pan-max').value),
+    servo_tilt_min: parseFloat(document.getElementById('tilt-min').value),
+    servo_tilt_max: parseFloat(document.getElementById('tilt-max').value),
+  };
+  document.getElementById('pan-min-val').textContent = data.servo_pan_min.toFixed(1);
+  document.getElementById('pan-max-val').textContent = data.servo_pan_max.toFixed(1);
+  document.getElementById('tilt-min-val').textContent = data.servo_tilt_min.toFixed(1);
+  document.getElementById('tilt-max-val').textContent = data.servo_tilt_max.toFixed(1);
+}
+
+function saveCalibration() {
+  const data = {
+    servo_pan_min: parseFloat(document.getElementById('pan-min').value),
+    servo_pan_max: parseFloat(document.getElementById('pan-max').value),
+    servo_tilt_min: parseFloat(document.getElementById('tilt-min').value),
+    servo_tilt_max: parseFloat(document.getElementById('tilt-max').value),
+  };
+  fetch(`${API_URL}/calibration/save`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  });
+  addLog('✓ Kalibrasyon kaydedildi');
+}
+
+function loadCalibration() {
+  fetch(`${API_URL}/calibration/load`)
+    .then(r => r.json())
+    .then(data => {
+      document.getElementById('pan-min').value = data.servo_pan_min;
+      document.getElementById('pan-max').value = data.servo_pan_max;
+      document.getElementById('tilt-min').value = data.servo_tilt_min;
+      document.getElementById('tilt-max').value = data.servo_tilt_max;
+      updateCalibration();
+      addLog('✓ Kalibrasyon yüklendi');
+    });
+}
+
+function updatePID() {
+  const kp = parseFloat(document.getElementById('kp-slider').value);
+  const ki = parseFloat(document.getElementById('ki-slider').value);
+  const kd = parseFloat(document.getElementById('kd-slider').value);
+  document.getElementById('kp-val').textContent = kp.toFixed(2);
+  document.getElementById('ki-val').textContent = ki.toFixed(3);
+  document.getElementById('kd-val').textContent = kd.toFixed(2);
+}
+
+function savePID() {
+  const data = {
+    kp: parseFloat(document.getElementById('kp-slider').value),
+    ki: parseFloat(document.getElementById('ki-slider').value),
+    kd: parseFloat(document.getElementById('kd-slider').value),
+  };
+  fetch(`${API_URL}/pid/save`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  });
+  addLog('✓ PID parametreleri kaydedildi');
+}
+
+function changeDetectionMode() {
+  const mode = document.getElementById('detection-mode').value;
+  fetch(`${API_URL}/detection-mode`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: mode })
+  });
+  addLog(`Algılama modu değiştirildi: ${mode.toUpperCase()}`);
+}
+
+function connectSerial() {
+  fetch(`${API_URL}/serial/connect`, { method: 'POST' });
+  addLog('Seri port bağlantısı deneniyor...');
+}
+
+function addLog(msg) {
+  const log = document.getElementById('event-log');
+  const now = new Date().toTimeString().slice(0,8);
+  const div = document.createElement('div');
+  div.style.color = 'var(--accent-cyan)';
+  div.textContent = `[${now}] ${msg}`;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  if (log.children.length > 20) log.removeChild(log.firstChild);
+}
+
+setInterval(fetchSystemStatus, 500);
+fetchSystemStatus();
+addLog('Dashboard bağlandı');
+</script>
+</body>
+</html>

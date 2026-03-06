@@ -1,68 +1,321 @@
-# 🛡️ BORAN - Hava Savunma Sistemi Komuta Kontrol Arayüzü
+# 🛡️ BORAN — Hava Savunma Sistemi Komuta Kontrol Arayüzü
 
-![Teknofest](https://img.shields.io/badge/Yar%C4%B1%C5%9Fma-TEKNOFEST-red?style=for-the-badge)
-![Python](https://img.shields.io/badge/Python-3.9+-blue?style=for-the-badge&logo=python)
+![Teknofest](https://img.shields.io/badge/Yarışma-TEKNOFEST-red?style=for-the-badge)
+![Python](https://img.shields.io/badge/Python-3.12+-blue?style=for-the-badge&logo=python)
 ![PyQt6](https://img.shields.io/badge/GUI-PyQt6-brightgreen?style=for-the-badge)
-![OpenCV](https://img.shields.io/badge/G%C3%B6r%C3%BCnt%C3%BC%20%C4%B0%C5%9Fleme-OpenCV-orange?style=for-the-badge&logo=opencv)
+![YOLOv8](https://img.shields.io/badge/AI-YOLOv8-purple?style=for-the-badge)
+![OpenCV](https://img.shields.io/badge/Görüntü_İşleme-OpenCV-orange?style=for-the-badge&logo=opencv)
+![CUDA](https://img.shields.io/badge/GPU-CUDA_12.6-76B900?style=for-the-badge&logo=nvidia)
 
-**BORAN**, TEKNOFEST Hava Savunma Sistemleri yarışması için özel olarak geliştirilmiş, yüksek performanslı bir komuta kontrol (C2) yazılımıdır. Gerçek zamanlı nesne algılama, gelişmiş hedef takibi ve dinamik radar entegrasyonu ile otonom savunma sistemleri için uçtan uca bir çözüm sunar.
+**BORAN**, TEKNOFEST Hava Savunma Sistemleri yarışması için geliştirilen, **hibrit yapay zeka destekli** komuta kontrol (C2) yazılımıdır. YOLOv8 derin öğrenme modeli ile HSV renk analizi birleştirilerek, gerçek zamanlı hedef algılama, Kalman filtreli takip, PID kontrollü servo yönlendirme ve otonom ateş doğrulama kabiliyetleri sunulur.
+
+---
+
+## 📋 İçindekiler
+
+- [Temel Özellikler](#-temel-özellikler)
+- [Sistem Mimarisi](#️-sistem-mimarisi)
+- [Teknik Gereksinimler ve Kurulum](#️-teknik-gereksinimler--kurulum)
+- [Kullanım](#-kullanım)
+- [Modüller ve Sınıflar](#-modüller-ve-sınıflar)
+- [Algılama Modları](#-algılama-modları)
+- [Konfigürasyon ve Sabitler](#️-konfigürasyon-ve-sabitler)
+- [Performans](#-performans)
+- [Katkıda Bulunma](#️-katkıda-bulunma)
 
 ---
 
 ## ✨ Temel Özellikler
 
-*   **🎯 Hassas Hedef Algılama:** OpenCV tabanlı HSV renk uzayı analizi ile kırmızı (tehdit) nesneleri milisaniyeler içinde tespit eder.
-*   **📡 Dinamik Radar Sistemi:** 135 derecelik operasyonel sahayı gerçek zamanlı olarak dairesel radar ekranında görselleştirir.
-*   **🎥 Çok İzlekli (Multithreading) Kamera Motoru:** GUI'den bağımsız çalışan kamera thread'i ile donma yaşanmadan yüksek FPS değerlerine ulaşılır.
-*   **🕹️ Servo Entegrasyonu:** Tespit edilen hedeflerin koordinatlarını otomatik olarak seri port üzerinden Pan-Tilt mekanizmasına iletir.
-*   **🛠️ Canlı Kalibrasyon:** Çalışma anında değiştirilebilen HSV eşik değerleri, filtreleme ve çekirdek boyutu ayarları ile her türlü ışık koşuluna uyum sağlar.
-*   **📊 Gelişmiş HUD & Telemetri:** Hedeflerin ID, açı, mesafe ve tehdit durumlarını ekran üzerinde (Head-Up Display) anlık olarak gösterir.
-*   **🎮 Simülasyon Modu:** Fiziksel donanım olmadan sistemin test edilebilmesi için yapay zeka destekli hedef simülasyonu içerir.
+### 🤖 Hibrit Algılama (YOLOv8 + HSV)
+- **YOLOv8** derin öğrenme modeli ile şekil/nesne bazlı **dost-düşman sınıflandırma** (`dost`, `düşman`)
+- **HSV renk uzayı** analizi ile renk bazlı tespit (kırmızı = düşman, mavi/yeşil = dost)
+- **Üç algılama modu:** Sadece HSV, Sadece YOLO, Hibrit (YOLO birincil + HSV yedek)
+- GPU üzerinde **FP16 (half-precision)** çıkarım + `fuse()` katman birleştirme ile optimize performans
+
+### 🎯 Gelişmiş Hedef Takip
+- **Kalman Filtresi** — 4 durumlu (x, y, vx, vy) sabit hız modeli ile tahmine dayalı takip
+- **EMA (Exponential Moving Average)** düzleştirme — titreşimsiz, pürüzsüz koordinat çıkışı
+- **Hız vektörü hesaplama** — son 8 konum geçmişi ile anlık hız ölçümü (piksel/saniye)
+- **Kayıp hedef kurtarma** — hedef kaybolduğunda Kalman tahmini ile 8 kareye kadar takip sürdürme
+- **Otomatik eşleme** — Kalman tahminine dayalı akıllı hedef-tespit eşlemesi
+
+### 🏆 Hedef Önceliklendirme
+Çoklu hedef senaryolarında 5 kriterli ağırlıklı puanlama sistemi:
+
+| Kriter | Ağırlık | Açıklama |
+|---|---|---|
+| Mesafe Yakınlığı | %30 | Yakın hedef = daha tehlikeli |
+| Merkez Yakınlığı | %25 | Nişangaha yakın = öncelikli |
+| Hız/Hareket | %15 | Hızlı hareket = tehlikeli |
+| Takip Stabilitesi | %15 | Düşük kayıp kare = güvenilir |
+| YOLO Güven Skoru | %15 | Yüksek güven = güvenilir algılama |
+
+### 🕹️ PID Servo Kontrol
+- **PID kontrolcü** (Kp=0.4, Ki=0.02, Kd=0.15) — anti-windup ve çıkış sınırlaması dahil
+- **Pan servo:** 0°–135° | **Tilt servo:** -30°–+30°
+- Canlı PID katsayı ayarlama (slider ile çalışma anında)
+- İki seri port modu: **Açı** (`p-tilt, y-pan`) veya **Delta** (`dx, dy`)
+
+### 🔫 Ateş Doğrulama Sistemi
+- **Ölü bölge kontrolü** — hedef merkeze 20px yarıçap içine girdiğinde ateş hazırlığı
+- **Zamanlayıcı** — hedef 0.5 saniye boyunca merkezde kalırsa ateş onayı
+- Görsel geri bildirim (kilitlenme animasyonu, nişangah renk değişimi)
+
+### 📡 Radar ve HUD
+- **135° operasyonel sahayı** kapsayan dairesel radar ekranı
+- Dost (mavi) ve düşman (kırmızı) hedefler ayrı renk kodlarıyla işaretli
+- **Head-Up Display:** Hedef ID, açı, mesafe, hız, sınıf, güven skoru, tehdit seviyesi
+- Gerçek zamanlı FPS, servo pozisyon ve sistem durumu telemetrisi
+
+### 🎥 Kamera ve Görüntü
+- **Ayrı thread'te (QThread)** çalışan kamera yakalama — GUI donması önlenir
+- **Kamera aynalama** (cv2.flip) — optik düzeltme
+- Canlı **HSV maske önizleme** (maskeleme kalitesi kontrolü)
+- **Ekran görüntüsü kaydetme** (F5)
+- **Tam ekran** (F11) ve çoklu kamera desteği
+- HSV eşik değerleri, morfoloji çekirdek boyutu, min/maks alan — çalışma anında ayarlanabilir
+
+### 📊 Performans Loglama
+- CSV formatında otomatik performans kaydı
+- Kaydedilen metrikler: zaman damgası, FPS, hedef sayısı, kilitli hedef ID, hedef koordinatları, servo açıları, mesafe tahmini
+
+### 🎮 Simülasyon Modu
+- Fiziksel donanım olmadan 14 yapay hedef ile test
+- Rastgele hareket, boyut ve yön ile gerçekçi senaryo
+
+---
+
+## 🏗️ Sistem Mimarisi
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                    AnaEkran (QMainWindow)                │
+│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌─────────┐ │
+│  │Kamera    │  │Radar     │  │Durum     │  │HSV Ayar │ │
+│  │Görünümü  │  │Widget    │  │Paneli    │  │Paneli   │ │
+│  └────┬─────┘  └────┬─────┘  └────┬─────┘  └────┬────┘ │
+│       │              │             │              │      │
+│  ┌────┴──────────────┴─────────────┴──────────────┴────┐ │
+│  │              HedefTakipMotoru                        │ │
+│  │  ┌────────────┐ ┌──────────┐ ┌───────────────────┐  │ │
+│  │  │KalmanTakip │ │PID       │ │Önceliklendirme    │  │ │
+│  │  │(per hedef) │ │Kontrolcü │ │(5 kriter ağırlık) │  │ │
+│  │  └────────────┘ └──────────┘ └───────────────────┘  │ │
+│  └────────────────────┬────────────────────────────────┘ │
+│                       │                                  │
+│  ┌────────────────────┴────────────────────────────────┐ │
+│  │            HibritAlgilayici (Orkestratör)            │ │
+│  │  ┌──────────────┐  ┌──────────────┐  ┌───────────┐  │ │
+│  │  │YoloAlgilayici│  │Kırmızı       │  │Renk       │  │ │
+│  │  │(YOLOv8+CUDA) │  │Algilayici    │  │Dogrulayici│  │ │
+│  │  │FP16 | fuse() │  │(HSV analiz)  │  │(HSV renk) │  │ │
+│  │  └──────────────┘  └──────────────┘  └───────────┘  │ │
+│  └─────────────────────────────────────────────────────┘ │
+│                                                          │
+│  ┌─────────────────┐  ┌──────────────┐  ┌────────────┐  │
+│  │KameraWorker     │  │Seri Port     │  │Performans  │  │
+│  │(QThread)        │  │(Arduino/ESP) │  │Log (CSV)   │  │
+│  └─────────────────┘  └──────────────┘  └────────────┘  │
+└─────────────────────────────────────────────────────────┘
+```
 
 ---
 
 ## 🛠️ Teknik Gereksinimler & Kurulum
 
-Proje Python 3.9+ sürümü ile stabil çalışmaktadır. Gerekli kütüphaneleri yüklemek için:
+### Yazılım Gereksinimleri
 
+| Bileşen | Minimum | Önerilen |
+|---|---|---|
+| Python | 3.12+ | 3.14 |
+| GPU | CUDA uyumlu NVIDIA | RTX 3050+ |
+| CUDA Toolkit | 12.x | 12.6 |
+| NVIDIA Driver | 530+ | 590+ |
+| İşletim Sistemi | Windows 10/11 | Windows 11 |
+
+### Donanım Gereksinimleri
+
+| Bileşen | Açıklama |
+|---|---|
+| **Kamera** | En az 720p 60fps USB kamera |
+| **GPU** | NVIDIA CUDA destekli (YOLO çıkarımı için) |
+| **Mikrodenetleyici** | Arduino / ESP32 (seri port haberleşme) |
+| **Mekanizma** | 2 eksenli Pan/Tilt servo düzeneği |
+
+### Kurulum
+
+**1. Depoyu klonlayın:**
+```bash
+git clone https://github.com/<kullanici>/Air_Defense_Systems_Boran_Teknofest.git
+cd Air_Defense_Systems_Boran_Teknofest
+```
+
+**2. PyTorch CUDA sürümünü yükleyin:**
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+```
+
+**3. Diğer bağımlılıkları yükleyin:**
 ```bash
 pip install -r requirements.txt
 ```
 
-### Gereken Donanımlar:
-*   **Kamera:** En az 720p 60fps destekli USB Kamera.
-*   **Kontrolcü:** Arduino, ESP32 veya benzeri seri port üzerinden haberleşen bir mikrodenetleyici.
-*   **Mekanizma:** 2 eksenli (Pan/Tilt) Servo düzeneği.
+**4. YOLO model dosyasını yerleştirin:**
+
+Eğitilmiş model dosyanızı (`best (1).pt`) proje kök dizinine kopyalayın.
+
+> **Not:** Model dosyası 2 sınıf içermelidir: `dost` ve `düşman` (veya `dusman`).
+
+**5. (Opsiyonel) Logo ikonu:**
+
+`logo.png` dosyasını proje kök dizinine koyarsanız pencere ikonu otomatik yüklenir.
 
 ---
 
-## 🚀 Geliştirme Tavsiyeleri & Yol Haritası
+## 🚀 Kullanım
 
-Sistemi daha ileriye taşımak için aşağıdaki iyileştirmeler yapılabilir:
+### Uygulamayı Başlatma
 
-1.  **🤖 Derin Öğrenme Entegrasyonu:** Mevcut HSV tabanlı algılama yerine **YOLOv8-Nano** kullanılarak sadece renge değil, şekle ve nesne tipine (İHA, SİHA, Helikopter vb.) göre sınıflandırma yapılabilir.
-2.  **📈 Kalman Filtresi:** Hedeflerin hareketlerini tahmin etmek (Prediction) için Kalman Filtresi eklenerek, hedef geçici olarak engellerin arkasına girse bile takibin sürdürülmesi sağlanabilir.
-3.  **🛡️ Otomatik Karar Destek:** Hedefin hızı ve yaklaşma açısına göre "Tehdit Seviyesi Skoru" hesaplayan bir algoritma eklenebilir.
-4.  **🌐 Coğrafi Bilgi Sistemi (GIS):** Simülasyon moduna gerçek dünya haritaları ve koordinat sistemi entegre edilebilir.
-5.  **🌑 Gece Görüş Modu:** Görüntü işleme hattına (pipeline) kontrast artırıcı filtreler eklenerek düşük ışık performansı artırılabilir.
+```bash
+python waybetter_uı_air_defence_teknofest.py
+```
+
+Uygulama varsayılan olarak **tam ekran** açılır. Çıkış için `Escape` veya pencere kapatma.
+
+### Klavye Kısayolları
+
+| Tuş | İşlev |
+|---|---|
+| **F5** | Ekran görüntüsü kaydet |
+| **F11** | Tam ekran aç/kapa |
+| **Escape** | Çıkış |
+
+### Arayüz Panelleri
+
+- **Kamera Görünümü** — Canlı kamera akışı + HUD overlay (hedef kutuları, nişangah, bilgi etiketleri)
+- **Radar Ekranı** — 135° operasyonel saha, hedef konumları, dost/düşman renk kodları
+- **Durum Paneli** — Servo açıları, FPS, hedef sayısı, sistem durumu bilgileri
+- **HSV Ayar Paneli** — Dockable panel: HSV eşikleri, morfoloji, alan filtreleri (canlı ayarlanır)
+- **Maske Önizleme** — HSV maskeleme sonucunun gerçek zamanlı görüntüsü
 
 ---
 
-## ⚠️ Mevcut Eksiklikler & Çözüm Önerileri
+## 📦 Modüller ve Sınıflar
 
-*   **Seri Port Protokolü:** Şu anki protokol `p-10.0, y-20.0` formatında basit bir metin gönderiyor. Daha güvenilir bir haberleşme için **Checksum** içeren paket yapıları kullanılmalıdır.
-*   **Hata Yakalama:** Seri port bağlantısı kopması durumunda arayüzün kilitlenmemesi için bağlantı kontrol mekanizması güçlendirilmelidir.
-*   **Mesafe Tahmini:** Mevcut mesafe tahmini alan (area) tabanlıdır. Daha hassas ölçüm için **Stereo Vision** veya **LiDAR** verisi entegrasyonu önerilir.
+### Veri Yapıları
+
+| Sınıf | Açıklama |
+|---|---|
+| `Hedef` | 33 alanlı dataclass — konum, hız, Kalman tahmini, sınıf, güven, öncelik puanı vb. |
+| `HSVAyarlari` | Canlı ayarlanabilir HSV eşik değerleri (2 kırmızı aralık + mavi + yeşil + morfoloji) |
+| `AlgilamaModu` | Enum — `SADECE_HSV`, `SADECE_YOLO`, `HIBRIT` |
+| `SeriModu` | Enum — `ACI` (açı gönder), `DELTA` (delta piksel gönder) |
+
+### Algılama Katmanı
+
+| Sınıf | Açıklama |
+|---|---|
+| `KirmiziAlgilayici` | HSV renk uzayında kırmızı nesne tespiti (çift aralık, morfoloji, alan filtreleme) |
+| `RenkDogrulayici` | YOLO tespitlerinin renk sınıfını HSV analizi ile doğrular (kırmızı/mavi/yeşil) |
+| `YoloAlgilayici` | YOLOv8 modeli — CUDA üzerinde FP16 çıkarım, `fuse()` optimizasyonu, 640px giriş |
+| `HibritAlgilayici` | Orkestratör — YOLO ve HSV sonuçlarını birleştirir, IoU tabanlı çakışma kontrolü |
+
+### Takip ve Kontrol
+
+| Sınıf | Açıklama |
+|---|---|
+| `KalmanTakip` | OpenCV Kalman filtresi — 4 durum (x, y, vx, vy), sabit hız modeli |
+| `PIDKontrolcu` | PID kontrolcü — anti-windup, çıkış sınırlaması, canlı katsayı ayarlama |
+| `HedefTakipMotoru` | Ana takip sistemi — Kalman + EMA + hız + önceliklendirme + kayıp hedef kurtarma |
+| `PerformansLog` | CSV performans kaydı (FPS, hedef, servo açıları, zaman damgası) |
+
+### Arayüz (GUI) Katmanı
+
+| Sınıf | Açıklama |
+|---|---|
+| `AnaEkran` | QMainWindow — tüm bileşenleri birleştirir, PID slider'ları, seri port, ateş kontrolü |
+| `KameraGorunumu` | Kamera görüntüsü + HUD overlay (hedef kutuları, nişangah, bilgi etiketleri) |
+| `RadarWidget` | 135° radar ekranı (dost/düşman renk kodları, süpürme animasyonu) |
+| `DurumPaneli` | Sistem durumu, servo pozisyon, FPS, hedef sayısı göstergesi |
+| `HSVAyarPaneli` | Dock widget — HSV eşik slider'ları, morfoloji, alan filtresi |
+| `MaskeOnizleme` | HSV maske sonucunun gerçek zamanlı önizlemesi |
+| `KameraWorker` | QThread — kamera yakalama ve algılama işini GUI'den bağımsız yürütür |
+| `SimulasyonMotoru` | 14 hedefli yapay simülasyon (donanımsız test) |
+
+---
+
+## 🔀 Algılama Modları
+
+### 1. Sadece HSV
+- Yalnızca HSV renk analizi ile kırmızı nesne tespiti
+- YOLO/torch gerektirmez — düşük donanımda çalışır
+- Sadece renk bazlı algılama (şekil ayrımı yapılamaz)
+
+### 2. Sadece YOLO
+- YOLOv8 modeli ile nesne algılama + HSV renk doğrulama
+- Sınıf bazlı ayrım (dost/düşman)
+- CUDA GPU gerektirir (FP16 ile yaklaşık 2x hızlanma)
+
+### 3. Hibrit (Önerilen)
+- **YOLO birincil** algılayıcı olarak çalışır
+- **HSV yedek** olarak YOLO'nun kaçırdıklarını tespit eder
+- IoU kontrolü ile çift sayım önlenir
+- En güçlü ve güvenilir mod
+
+---
+
+## ⚙️ Konfigürasyon ve Sabitler
+
+| Sabit | Değer | Açıklama |
+|---|---|---|
+| `SERVO_PAN_MIN/MAX` | 0° / 135° | Pan servo hareket aralığı |
+| `SERVO_TILT_MIN/MAX` | -30° / +30° | Tilt servo hareket aralığı |
+| `PID_KP / KI / KD` | 0.4 / 0.02 / 0.15 | PID varsayılan katsayıları |
+| `EMA_ALPHA` | 0.35 | Pozisyon düzleştirme faktörü |
+| `ATES_OLU_BOLGE` | 20 px | Ateş merkez ölü bölge yarıçapı |
+| `ATES_BEKLEME_SURESI` | 0.5 s | Merkezde kalma süresi |
+| `maks_kayip` | 15 kare | Kalman ile takip sürdürme limiti |
+| `esleme_mesafe` | 100 px | Hedef-tespit eşleme maksimum mesafesi |
+| YOLO `imgsz` | 640 | Model giriş çözünürlüğü |
+| YOLO `guven_esik` | 0.50 | Minimum güven skoru |
+
+---
+
+## ⚡ Performans
+
+| Metrik | Değer |
+|---|---|
+| **YOLO Çıkarım** | ~15-30ms (RTX 3050, FP16, 640px) |
+| **HSV İşleme** | ~2-5ms |
+| **Kalman Filtre** | <0.1ms per hedef |
+| **Toplam Pipeline** | 25-40 FPS (hibrit mod, GPU) |
+| **GUI Thread** | Bağımsız — kamera thread ile donma yok |
+
+---
+
+## ⚠️ Bilinen Notlar
+
+- **PyQt6 + CUDA DLL Çakışması:** PyQt6, CUDA torch DLL'lerinin yüklenmesini engelleyebilir. Bu nedenle kod içinde `torch` / `ultralytics` import'ları PyQt6'dan **önce** yapılır. Bu sıralama bozulmamalıdır.
+- **Seri Port Protokolü:** Mevcut protokol basit metin formatındadır (`p-10.0, y-20.0`). Üretim ortamı için checksum eklenebilir.
+- **Mesafe Tahmini:** Alan bazlı tahmin yapılır. Hassas ölçüm için stereo vision veya LiDAR entegrasyonu önerilir.
+- **Model Dosyası:** `best (1).pt` repo'ya dahil değildir — kendi eğittiğiniz modeli kullanın.
 
 ---
 
 ## 👨‍💻 Katkıda Bulunma
 
-1. Projeyi fork'layın.
-2. Yeni bir özellik dalı (branch) açın (`git checkout -b feature/yeniozellik`).
-3. Değişikliklerinizi kaydedin (`git commit -am 'Yeni özellik eklendi'`).
-4. Dalınıza push yapın (`git push origin feature/yeniozellik`).
-5. Bir Pull Request oluşturun.
+1. Projeyi fork'layın
+2. Yeni bir özellik dalı açın (`git checkout -b feature/yeni-ozellik`)
+3. Değişikliklerinizi kaydedin (`git commit -am 'Yeni özellik eklendi'`)
+4. Push yapın (`git push origin feature/yeni-ozellik`)
+5. Pull Request oluşturun
+
+---
+
+## 📄 Lisans
+
+Bu proje TEKNOFEST yarışması kapsamında geliştirilmiştir.
 
 ---
 
