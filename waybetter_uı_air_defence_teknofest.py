@@ -3,10 +3,81 @@ import math
 import random
 import time
 import os
-import glob # Added for serial port listing
-import serial.tools.list_ports # Added for robust serial port listing
-from dataclasses import dataclass
+import json
+import csv
+from collections import deque
+from enum import Enum
+from pathlib import Path
+from queue import Queue
+import serial.tools.list_ports
+from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
+
+# ── Torch DLL düzeltmesi (PyQt6'dan ÖNCE yüklenmeli!) ──
+# PyQt6 ile CUDA torch arasında DLL çakışması var — torch ÖNCE import edilmeli
+if sys.platform == "win32":
+    def _torch_dll_fix():
+        """torch/lib dizinini DLL arama yoluna ekler — birden fazla yöntemle."""
+        import ctypes
+        _dll_dirs_added = []
+
+        candidate_dirs = []
+
+        try:
+            import importlib.util
+            spec = importlib.util.find_spec("torch")
+            if spec and spec.origin:
+                candidate_dirs.append(Path(spec.origin).parent / "lib")
+        except Exception:
+            pass
+
+        try:
+            import site
+            for sp in site.getsitepackages():
+                candidate_dirs.append(Path(sp) / "torch" / "lib")
+        except Exception:
+            pass
+
+        candidate_dirs.append(Path(sys.prefix) / "Lib" / "site-packages" / "torch" / "lib")
+        candidate_dirs.append(Path(sys.executable).parent / "Lib" / "site-packages" / "torch" / "lib")
+
+        all_dirs = []
+        for cd in candidate_dirs:
+            if cd.is_dir():
+                all_dirs.append(cd)
+                sp = cd.parent.parent
+                if sp.is_dir():
+                    for nv in sp.glob("nvidia/*/lib"):
+                        if nv.is_dir():
+                            all_dirs.append(nv)
+
+        for d in all_dirs:
+            d_str = str(d)
+            if d_str in _dll_dirs_added:
+                continue
+            _dll_dirs_added.append(d_str)
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(d_str)
+                except OSError:
+                    pass
+            cur_path = os.environ.get("PATH", "")
+            if d_str not in cur_path:
+                os.environ["PATH"] = d_str + os.pathsep + cur_path
+
+    try:
+        _torch_dll_fix()
+    except Exception:
+        pass
+
+# YOLO koşullu import — PyQt6'dan ÖNCE yapılmalı (CUDA DLL çakışmasını önler)
+try:
+    from ultralytics import YOLO
+    YOLO_MEVCUT = True
+except Exception as _yolo_err:
+    YOLO_MEVCUT = False
+    print(f"[BİLGİ] ultralytics/torch yüklenemedi — YOLO algılama devre dışı, sadece HSV modu aktif")
+    print(f"[DETAY] Hata: {type(_yolo_err).__name__}: {_yolo_err}")
 
 import cv2
 import numpy as np
@@ -18,11 +89,10 @@ from PyQt6.QtWidgets import (
     QGroupBox, QGridLayout, QComboBox, QCheckBox, QSpinBox,
     QScrollArea, QFrame,
 )
-from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QSize, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF, QThread, pyqtSignal
 from PyQt6.QtGui import (
     QPainter, QColor, QPen, QBrush, QFont, QRadialGradient,
-    QLinearGradient, QImage, QPolygonF, QPixmap, QConicalGradient,
-    QIcon,
+    QLinearGradient, QImage, QPolygonF, QPixmap, QIcon,
 )
 
 
@@ -51,6 +121,59 @@ COL_TEXT        = QColor(0, 255, 255, 200)
 COL_PANEL      = QColor(8, 12, 18, 220)
 COL_PANEL_EDGE = QColor(0, 255, 255, 40)
 
+# Dost/Düşman renk paleti
+COL_BLUE       = QColor("#0088FF")
+COL_BLUE_DIM   = QColor(0, 136, 255, 50)
+COL_BLUE_MID   = QColor(0, 136, 255, 110)
+COL_GREEN_DIM  = QColor(0, 255, 102, 50)
+COL_GREEN_MID  = QColor(0, 255, 102, 110)
+
+# ── Servo Sınırları ──
+SERVO_PAN_MIN   = 0.0
+SERVO_PAN_MAX   = 135.0
+SERVO_TILT_MIN  = -30.0
+SERVO_TILT_MAX  = 30.0
+
+# ── PID Varsayılan Değerler (Optimize Edilmiş) ──
+PID_KP = 0.65     # Daha yüksek: hızlı yanıt
+PID_KI = 0.02     # Aynı: integral veriş
+PID_KD = 0.35     # Arttırıldı: dişli salınım (overshoot) azaltma
+
+# ── Ateş Doğrulama ──
+ATES_OLU_BOLGE = 15        # piksel — merkez etrafındaki ölü bölge yarıçapı (azaltıldı: hassas atış)
+ATES_BEKLEME_SURESI = 0.3  # saniye — merkezde kalma süresi (kısaltıldı: hızlı atış)
+SERVO_SMOOTH_RATIO = 0.15  # Servo hareketinin yumuşatma oranı (yapay sınırlamak yerine lerp)
+TRAIL_DECAY_RATE = 0.92   # İz decay hızı (0=hemen kaybol, 1=asla)
+
+# ── EMA Düzleştirme ──
+EMA_ALPHA = 0.5          # EMA smoothing (0.35'den arttırıldı: hızlı hareket için responsive)
+
+# ── Kalibrasyon Dosyası ──
+KALIBRASYON_DOSYA = "kalibrasyon.json"
+
+
+# ── Algılama ve Seri Port Modları ──
+
+class AlgilamaModu(Enum):
+    SADECE_HSV = "Sadece HSV"
+    SADECE_YOLO = "Sadece YOLO"
+    HIBRIT = "Hibrit (YOLO+HSV)"
+
+
+class SeriModu(Enum):
+    ACI = "Açı (p-tilt, y-pan)"
+    DELTA = "Delta (dx, dy)"
+
+
+# Ön-hesaplanmış QFont nesneleri (paintEvent'te her karede yeniden oluşturmayı önler)
+_FONT_MONO_7  = QFont(FONT_MONO, 7)
+_FONT_MONO_8  = QFont(FONT_MONO, 8)
+_FONT_MONO_9  = QFont(FONT_MONO, 9)
+_FONT_MONO_9B = QFont(FONT_MONO, 9, QFont.Weight.Bold)
+_FONT_MONO_10 = QFont(FONT_MONO, 10)
+_FONT_MONO_10B = QFont(FONT_MONO, 10, QFont.Weight.Bold)
+
+
 @dataclass
 class Hedef:
     """Algılanan veya simüle edilen tek bir hedef."""
@@ -68,11 +191,30 @@ class Hedef:
     kilitli: bool = False
     vuruldu: bool = False
     yok_olma_sayaci: int = 0
+    # ── Hibrit Algılama Bilgileri ──
+    sinif: str = ""              # YOLO sınıf adı (ör. "ucak", "iha")
+    guven: float = 0.0           # YOLO güven skoru (0.0-1.0)
+    renk_sinif: str = ""         # HSV renk sınıfı: "kirmizi"/"mavi"/"yesil"
+    dost: bool = False           # True = dost (mavi/yeşil), False = düşman/bilinmiyor
+    delta_x: float = 0.0        # Merkeze piksel delta X
+    delta_y: float = 0.0        # Merkeze piksel delta Y
+    kaynak: str = "hsv"          # Algılama kaynağı: "yolo"/"hsv"/"hibrit"
     # Simülasyon
     sim_mesafe: float = 200.0
     sim_hiz: float = 0.1
     sim_yon: float = 1.0
     sim_boyut: float = 20.0
+    # ── Gelişmiş Takip Bilgileri ──
+    hiz_x: float = 0.0           # Piksel/kare hız X
+    hiz_y: float = 0.0           # Piksel/kare hız Y
+    filtered_x: float = 0.0      # EMA filtrelenmiş X
+    filtered_y: float = 0.0      # EMA filtrelenmiş Y
+    tahmin_x: float = 0.0        # Kalman tahmin X (kayıp kare sırasında)
+    tahmin_y: float = 0.0        # Kalman tahmin Y (kayıp kare sırasında)
+    tahmin_aci: float = 0.0      # Velocity-based azimut tahmini (hızlı hedeflerde frame çıkış prevent)
+    tahmin_yuk: float = 0.0      # Velocity-based elevation tahmini
+    oncelik_puani: float = 0.0   # Hedef öncelik skoru (yüksek = daha tehlikeli)
+    merkez_suresi: float = 0.0   # Merkezde kalma süresi (ateş doğrulama için)
 
 
 # ══════════════════ HSV AYAR VERİ SINIFI ═══════════════════════════════
@@ -81,28 +223,170 @@ class HSVAyarlari:
     """Kırmızı algılama için canlı ayarlanabilir HSV eşik değerleri."""
 
     def __init__(self):
-        # Aralık 1: düşük kırmızı (H ≈ 0°)
-        self.h1_min, self.s1_min, self.v1_min = 0,   100, 100
-        self.h1_max, self.s1_max, self.v1_max = 10,  255, 255
-        # Aralık 2: yüksek kırmızı (H ≈ 170°)
-        self.h2_min, self.s2_min, self.v2_min = 160, 100, 100
-        self.h2_max, self.s2_max, self.v2_max = 180, 255, 255
+        # Aralık 1: düşük kırmızı (H ≈ 0°) — DÜŞMAN
+        self.h1_min, self.s1_min, self.v1_min = 0,   155, 160  # Default values
+        self.h1_max, self.s1_max, self.v1_max = 30,  255, 255  # Default values
+        # Aralık 2: yüksek kırmızı (H ≈ 170°) — DÜŞMAN
+        self.h2_min, self.s2_min, self.v2_min = 111, 110, 140  # Default values
+        self.h2_max, self.s2_max, self.v2_max = 180, 255, 255  # Default values
+        # Mavi aralık — DOST
+        self.mavi_h_min, self.mavi_s_min, self.mavi_v_min = 100, 150, 80
+        self.mavi_h_max, self.mavi_s_max, self.mavi_v_max = 130, 255, 255
+        # Yeşil aralık — DOST
+        self.yesil_h_min, self.yesil_s_min, self.yesil_v_min = 35, 150, 80
+        self.yesil_h_max, self.yesil_s_max, self.yesil_v_max = 85, 255, 255
         # Morfoloji & filtre
         self.cekirdek_boyut: int = 5
-        self.min_alan: int = 300
+        self.min_alan: int = 800
+        self.min_alan_uzak: int = 80       # MAX RANGE: min_alan %90 azalt (150→80) — çok ufak nesneler
+        self.min_alan_yakin: int = 800      # Normal yakın algılama
+        self.mesafe_esik_uzak: float = 1.5  # Mesafe eşiği (metre) — 2.0→1.5 (daha erken agresif mode)
         self.mesafe_k: float = 15000.0  # mesafe ≈ K / √alan
+        # NMS eşik değeri (çakışan kutuları birleştirmek için)
+        self.nms_esik: float = 0.4
+        # Önbellek (çerçeve başına numpy array yaratmayı önler)
+        self._cache_gecerli = False
+        self._alt1 = np.array([0, 0, 0], dtype=np.uint8)
+        self._ust1 = np.array([0, 0, 0], dtype=np.uint8)
+        self._alt2 = np.array([0, 0, 0], dtype=np.uint8)
+        self._ust2 = np.array([0, 0, 0], dtype=np.uint8)
+        self._mavi_alt = np.array([0, 0, 0], dtype=np.uint8)
+        self._mavi_ust = np.array([0, 0, 0], dtype=np.uint8)
+        self._yesil_alt = np.array([0, 0, 0], dtype=np.uint8)
+        self._yesil_ust = np.array([0, 0, 0], dtype=np.uint8)
+
+    def _cache_guncelle(self):
+        """HSV eşik değerlerini numpy önbelleğine al."""
+        self._alt1 = np.array([self.h1_min, self.s1_min, self.v1_min], dtype=np.uint8)
+        self._ust1 = np.array([self.h1_max, self.s1_max, self.v1_max], dtype=np.uint8)
+        self._alt2 = np.array([self.h2_min, self.s2_min, self.v2_min], dtype=np.uint8)
+        self._ust2 = np.array([self.h2_max, self.s2_max, self.v2_max], dtype=np.uint8)
+        self._mavi_alt = np.array([self.mavi_h_min, self.mavi_s_min, self.mavi_v_min], dtype=np.uint8)
+        self._mavi_ust = np.array([self.mavi_h_max, self.mavi_s_max, self.mavi_v_max], dtype=np.uint8)
+        self._yesil_alt = np.array([self.yesil_h_min, self.yesil_s_min, self.yesil_v_min], dtype=np.uint8)
+        self._yesil_ust = np.array([self.yesil_h_max, self.yesil_s_max, self.yesil_v_max], dtype=np.uint8)
+        self._cache_gecerli = True
 
     def alt1(self) -> np.ndarray:
-        return np.array([self.h1_min, self.s1_min, self.v1_min])
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._alt1
 
     def ust1(self) -> np.ndarray:
-        return np.array([self.h1_max, self.s1_max, self.v1_max])
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._ust1
 
     def alt2(self) -> np.ndarray:
-        return np.array([self.h2_min, self.s2_min, self.v2_min])
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._alt2
 
     def ust2(self) -> np.ndarray:
-        return np.array([self.h2_max, self.s2_max, self.v2_max])
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._ust2
+
+    def mavi_alt(self) -> np.ndarray:
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._mavi_alt
+
+    def mavi_ust(self) -> np.ndarray:
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._mavi_ust
+
+    def yesil_alt(self) -> np.ndarray:
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._yesil_alt
+
+    def yesil_ust(self) -> np.ndarray:
+        if not self._cache_gecerli:
+            self._cache_guncelle()
+        return self._yesil_ust
+
+    def invalidate(self):
+        """Slider değiştiğinde önbelleği geçersiz kıl."""
+        self._cache_gecerli = False
+
+
+# ══════════════════ KALIBRASYON VERİ SINIFI ════════════════════════════════
+
+class KalibrasyonVeri:
+    """Sistem kalibrasyon parametrelerini tutucu sınıf."""
+    
+    def __init__(self):
+        # Servo sınırları ve merkez
+        self.servo_pan_min = SERVO_PAN_MIN
+        self.servo_pan_max = SERVO_PAN_MAX
+        self.servo_pan_center = MERKEZ_AZIMUT
+        self.servo_tilt_min = SERVO_TILT_MIN
+        self.servo_tilt_max = SERVO_TILT_MAX
+        self.servo_tilt_center = 0.0
+        
+        # Kamera merkez ofset (piksel cinsinden)
+        self.kamera_merkez_x = 640  # 1280/2
+        self.kamera_merkez_y = 360  # 720/2
+        
+        # PID parametreleri
+        self.pid_kp = PID_KP
+        self.pid_ki = PID_KI
+        self.pid_kd = PID_KD
+        
+        # Ateş doğrulama
+        self.ates_olu_bolge = ATES_OLU_BOLGE
+        self.ates_bekleme_suresi = ATES_BEKLEME_SURESI
+        
+        # Açı/Pixel dönüştürme (kalibre edilen değer)
+        self.derece_per_pixel_x = 0.066  # 135°/2048 piksel (tahmini)
+        self.derece_per_pixel_y = 0.066
+    
+    def kaydet_json(self, dosya=KALIBRASYON_DOSYA):
+        """Kalibrasyon verilerini JSON dosyasına kaydet."""
+        veri = {
+            "servo_pan_min": self.servo_pan_min,
+            "servo_pan_max": self.servo_pan_max,
+            "servo_pan_center": self.servo_pan_center,
+            "servo_tilt_min": self.servo_tilt_min,
+            "servo_tilt_max": self.servo_tilt_max,
+            "servo_tilt_center": self.servo_tilt_center,
+            "kamera_merkez_x": self.kamera_merkez_x,
+            "kamera_merkez_y": self.kamera_merkez_y,
+            "pid_kp": self.pid_kp,
+            "pid_ki": self.pid_ki,
+            "pid_kd": self.pid_kd,
+            "ates_olu_bolge": self.ates_olu_bolge,
+            "ates_bekleme_suresi": self.ates_bekleme_suresi,
+            "derece_per_pixel_x": self.derece_per_pixel_x,
+            "derece_per_pixel_y": self.derece_per_pixel_y,
+        }
+        try:
+            with open(dosya, 'w') as f:
+                json.dump(veri, f, indent=2)
+            print(f"[KALİBRASYON] Veriler kaydedildi: {dosya}")
+        except Exception as e:
+            print(f"[HATA] Kalibrasyon kaydedilemedi: {e}")
+    
+    def yukle_json(self, dosya=KALIBRASYON_DOSYA):
+        """Kalibrasyon verilerini JSON dosyasından yükle."""
+        try:
+            with open(dosya, 'r') as f:
+                veri = json.load(f)
+                # Dict'ten özellikleri set et
+                for key, value in veri.items():
+                    if hasattr(self, key):
+                        setattr(self, key, value)
+            print(f"[KALİBRASYON] Veriler yüklendi: {dosya}")
+            return True
+        except FileNotFoundError:
+            print(f"[BİLGİ] Kalibrasyon dosyası bulunamadı, varsayılan değerler kullanılıyor")
+            return False
+        except Exception as e:
+            print(f"[HATA] Kalibrasyon yüklenirken hata: {e}")
+            return False
+
 
 class KirmiziAlgilayici:
     """
@@ -115,114 +399,791 @@ class KirmiziAlgilayici:
         self.son_maske: Optional[np.ndarray] = None
         self.son_edges: Optional[np.ndarray] = None
         self.son_konturlar: Optional[np.ndarray] = None
+        self.debug_aktif = False  # Debug görüntüleri sadece panel açıkken hesaplanır
 
-    def algila(self, kare: np.ndarray) -> List[Tuple[int, int, int, int, float, str]]:
+    @staticmethod
+    def _nms(kutular: List[Tuple[int, int, int, int, float, str]],
+             esik: float = 0.4) -> List[Tuple[int, int, int, int, float, str]]:
+        """Non-Maximum Suppression: Çakışan kutuları birleştirir."""
+        if not kutular:
+            return []
+
+        # Alana göre büyükten küçüğe sırala
+        kutular = sorted(kutular, key=lambda k: k[4], reverse=True)
+        secilen: List[Tuple[int, int, int, int, float, str]] = []
+
+        while kutular:
+            en_iyi = kutular.pop(0)
+            bx1, by1, bw1, bh1 = en_iyi[0], en_iyi[1], en_iyi[2], en_iyi[3]
+            kalan = []
+            for kutu in kutular:
+                bx2, by2, bw2, bh2 = kutu[0], kutu[1], kutu[2], kutu[3]
+                # IoU (Intersection over Union) hesapla
+                x_sol  = max(bx1, bx2)
+                y_ust  = max(by1, by2)
+                x_sag  = min(bx1 + bw1, bx2 + bw2)
+                y_alt  = min(by1 + bh1, by2 + bh2)
+                kesisim = max(0, x_sag - x_sol) * max(0, y_alt - y_ust)
+                birlesim = bw1 * bh1 + bw2 * bh2 - kesisim
+                iou = kesisim / max(birlesim, 1)
+                if iou < esik:
+                    kalan.append(kutu)
+                # Çakışan kutu bastırılır (eklenmez)
+            kutular = kalan
+            secilen.append(en_iyi)
+        return secilen
+
+    def algila(self, kare: np.ndarray, uzak_nesneler: bool = False) -> List[Tuple[int, int, int, int, float, str]]:
+        """
+        HSV renk tabanlı kırmızı nesne algılaması.
+        uzak_nesneler=True: 3m+ nesneler için min_alan %70 azalt
+        """
         kb = self.ayarlar.cekirdek_boyut
         if kb % 2 == 0: kb += 1
         cekirdek = np.ones((kb, kb), np.uint8)
-
-        # Gürültü Filtreleme
-        hsv = cv2.cvtColor(kare, cv2.COLOR_BGR2HSV)
-        hsv = cv2.GaussianBlur(hsv, (5, 5), 0) # Daha yumuşak geçiş
+        
+        # Gürültü azaltmak için bulanıklaştır
+        bulanik = cv2.GaussianBlur(kare, (5, 5), 0)
+        
+        # Dinamik min_alan seçimi
+        min_alan_threshold = self.ayarlar.min_alan_uzak if uzak_nesneler else self.ayarlar.min_alan
+        hsv = cv2.cvtColor(bulanik, cv2.COLOR_BGR2HSV)
 
         # Renk Maskeleme
         maske1 = cv2.inRange(hsv, self.ayarlar.alt1(), self.ayarlar.ust1())
         maske2 = cv2.inRange(hsv, self.ayarlar.alt2(), self.ayarlar.ust2())
         maske = maske1 | maske2
 
-        # --- YENİ: OBJELERİ BİRLEŞTİRME (Dilation) ---
-        # Birbirine yakın kırmızı pikselleri tek bir kütle yapmak için genişletme uyguluyoruz
-        maske = cv2.dilate(maske, cekirdek, iterations=2)
-        maske = cv2.morphologyEx(maske, cv2.MORPH_OPEN, cekirdek)
-        maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cekirdek)
+        # Morfoloji: Uzak nesnelerde MİNİMAL işlem, yakın nesnelerde standart
+        if uzak_nesneler:
+            # Uzak nesneler: morfoloji YOK (ufak pikseller kaybolmasın)
+            pass  # Morfoloji işlemi yapma — maskeyi olduğu gibi kullan
+        else:
+            # Yakın nesneler: standart morfoloji
+            maske = cv2.morphologyEx(maske, cv2.MORPH_OPEN, cekirdek, iterations=2)
+            maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cekirdek, iterations=3)
+            maske = cv2.dilate(maske, cekirdek, iterations=1)
         self.son_maske = maske
 
-        # Kenar ve Kontur Belirleme
-        self.son_edges = cv2.Canny(maske, 50, 150)
-        konturlar, _ = cv2.findContours(maske, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-        self.son_konturlar = np.zeros_like(kare)
-        cv2.drawContours(self.son_konturlar, konturlar, -1, (0, 255, 0), 2)
+        # Debug görüntüleri sadece panel açıkken hesapla (performans)
+        if self.debug_aktif:
+            self.son_edges = cv2.Canny(maske, 50, 150)
+            konturlar, _ = cv2.findContours(maske, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            self.son_konturlar = np.zeros_like(kare)
+            cv2.drawContours(self.son_konturlar, konturlar, -1, (0, 255, 0), 2)
+        else:
+            konturlar, _ = cv2.findContours(maske, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            self.son_edges = None
+            self.son_konturlar = None
 
         tespitler = []
         for k in konturlar:
             alan = cv2.contourArea(k)
-            if alan >= self.ayarlar.min_alan:
+            if alan >= min_alan_threshold:
                 bx, by, bw, bh = cv2.boundingRect(k)
-                
+
+                # En-boy oranı filtresi — çok aşırı şekiller genelde gürültüdür
+                oran = float(bw) / max(bh, 1)
+                if oran > 6.0 or oran < 0.15:
+                    continue
+
                 peri = cv2.arcLength(k, True)
                 approx = cv2.approxPolyDP(k, 0.02 * peri, True)
                 kose = len(approx)
-                oran = float(bw) / bh
-                
+
+                # Doluluk oranı — kontur kutusunun ne kadarı dolu
+                doluluk = alan / max(bw * bh, 1)
+                if doluluk < 0.2:
+                    continue  # Çok seyrek — muhtemelen gürültü
+
                 tip = "BILINMIYOR"
                 if kose == 3: tip = "UCGEN"
                 elif kose == 4: tip = "KARE" if 0.9 <= oran <= 1.1 else "DIKDORTGEN"
                 elif 8 <= kose <= 16: tip = "DAIRE"
                 elif 1.3 < oran < 3.5: tip = "UCAK"
-                
+
                 tespitler.append((bx, by, bw, bh, alan, tip))
-                
+
+        # NMS uygula — çakışan kutuları birleştir
+        tespitler = self._nms(tespitler, self.ayarlar.nms_esik)
+
         return tespitler
+
+
+# ═══════════════════ RENK DOĞRULAYICI ══════════════════════════════════
+
+class RenkDogrulayici:
+    """
+    YOLO tespit bölgesinde (ROI) HSV renk doğrulaması yapar.
+    Kırmızı = düşman, Mavi/Yeşil = dost olarak sınıflandırır.
+    """
+
+    def __init__(self, hsv_ayar: HSVAyarlari):
+        self.ayarlar = hsv_ayar
+        self.min_piksel_orani = 0.15  # En az %15 piksel eşleşmeli
+
+    def siniflandir(self, kare: np.ndarray, bx: int, by: int,
+                    bw: int, bh: int) -> str:
+        """
+        ROI bölgesindeki baskın rengi belirler.
+        Döndürür: 'kirmizi', 'mavi', 'yesil' veya 'bilinmiyor'
+        """
+        h_frame, w_frame = kare.shape[:2]
+
+        # ROI sınırlarını kırp (frame dışına taşmayı önle)
+        x1 = max(0, bx)
+        y1 = max(0, by)
+        x2 = min(w_frame, bx + bw)
+        y2 = min(h_frame, by + bh)
+
+        if x2 - x1 < 5 or y2 - y1 < 5:
+            return "bilinmiyor"
+
+        roi = kare[y1:y2, x1:x2]
+        hsv_roi = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        toplam_piksel = max(hsv_roi.shape[0] * hsv_roi.shape[1], 1)
+
+        # Kırmızı kontrol (iki aralık)
+        m1 = cv2.inRange(hsv_roi, self.ayarlar.alt1(), self.ayarlar.ust1())
+        m2 = cv2.inRange(hsv_roi, self.ayarlar.alt2(), self.ayarlar.ust2())
+        kirmizi_oran = (cv2.countNonZero(m1) + cv2.countNonZero(m2)) / toplam_piksel
+
+        # Mavi kontrol
+        mavi_m = cv2.inRange(hsv_roi, self.ayarlar.mavi_alt(), self.ayarlar.mavi_ust())
+        mavi_oran = cv2.countNonZero(mavi_m) / toplam_piksel
+
+        # Yeşil kontrol
+        yesil_m = cv2.inRange(hsv_roi, self.ayarlar.yesil_alt(), self.ayarlar.yesil_ust())
+        yesil_oran = cv2.countNonZero(yesil_m) / toplam_piksel
+
+        # En yüksek oranı bul
+        oranlar = {"kirmizi": kirmizi_oran, "mavi": mavi_oran, "yesil": yesil_oran}
+        en_yuksek = max(oranlar, key=oranlar.get)
+
+        if oranlar[en_yuksek] >= self.min_piksel_orani:
+            return en_yuksek
+        return "bilinmiyor"
+
+
+# ═══════════════════ YOLO ALGILAYICI ═══════════════════════════════════
+
+class YoloAlgilayici:
+    """
+    YOLOv8 tabanlı nesne algılayıcı.
+    Model dosyası (best.pt) bulunamazsa veya ultralytics yüklü değilse
+    zarif biçimde devre dışı kalır.
+    """
+
+    def __init__(self, model_yolu: str = "best.pt", guven_esik: float = 0.5):
+        self.model = None
+        self.guven_esik = guven_esik
+        self.sinif_isimleri: dict = {}
+        self._yukle(model_yolu)
+
+    def _yukle(self, yol: str):
+        if not YOLO_MEVCUT:
+            print("[UYARI] ultralytics yüklü değil — YOLO devre dışı")
+            return
+        yol_p = Path(yol)
+        if not yol_p.exists():
+            print(f"[UYARI] YOLO model bulunamadı: {yol} — YOLO devre dışı")
+            return
+        try:
+            import torch
+            cihaz = "cuda:0" if torch.cuda.is_available() else "cpu"
+            self.model = YOLO(str(yol_p))
+            self.model.to(cihaz)
+            # ── Model Optimizasyonu ──
+            # fuse() — Conv+BN katmanlarını birleştirerek %10-20 hız kazancı
+            self.model.fuse()
+            # FP16 (half precision) — NVIDIA GPU’da ~2x hızlanma
+            self._fp16 = (cihaz != "cpu")
+            self.sinif_isimleri = self.model.names or {}
+            print(f"[YOLO] Model yüklendi: {yol} | Cihaz: {cihaz} | "
+                  f"FP16: {self._fp16} | Sınıflar: {list(self.sinif_isimleri.values())}")
+        except Exception as e:
+            print(f"[HATA] YOLO model yüklenemedi: {e}")
+            self.model = None
+            self._fp16 = False
+
+    @property
+    def hazir(self) -> bool:
+        return self.model is not None
+
+    def algila(self, kare: np.ndarray) -> List[Tuple]:
+        """
+        YOLO ile nesne algılama.
+        Döndürür: [(bx, by, bw, bh, alan, sinif_adi, guven), ...]
+        """
+        if not self.hazir:
+            return []
+        try:
+            sonuclar = self.model.predict(
+                kare, conf=self.guven_esik, verbose=False,
+                stream=False, half=getattr(self, '_fp16', False),
+                imgsz=640,  # Optimize edilmiş giriş boyutu
+            )
+            tespitler: List[Tuple] = []
+            for r in sonuclar:
+                if r.boxes is None:
+                    continue
+                for kutu in r.boxes:
+                    coords = kutu.xyxy[0].cpu().numpy().astype(int)
+                    x1, y1, x2, y2 = coords
+                    bw = x2 - x1
+                    bh = y2 - y1
+                    if bw < 5 or bh < 5:
+                        continue
+                    cls_id = int(kutu.cls[0])
+                    sinif_adi = self.sinif_isimleri.get(cls_id, f"sinif_{cls_id}")
+                    guven = float(kutu.conf[0])
+                    alan = float(bw * bh)
+                    tespitler.append((x1, y1, bw, bh, alan, sinif_adi, guven))
+            return tespitler
+        except Exception as e:
+            print(f"[YOLO HATA] Algılama hatası: {e}")
+            return []
+
+
+# ═══════════════════ HİBRİT ALGILAYICI ════════════════════════════════
+
+class HibritAlgilayici:
+    """
+    YOLO + HSV hibrit algılama orkestratörü.
+    Üç mod destekler:
+      • SADECE_HSV  — Mevcut HSV kırmızı algılama (YOLO olmadan çalışır)
+      • SADECE_YOLO — Sadece YOLO + renk doğrulama
+      • HIBRIT      — YOLO birincil, HSV yedek (en güçlü mod)
+    
+    Tespit formatı (9-tuple):
+      (bx, by, bw, bh, alan, tip/sinif, guven, renk_sinif, kaynak)
+    """
+
+    def __init__(self, hsv_ayar: HSVAyarlari,
+                 yolo: Optional[YoloAlgilayici] = None,
+                 renk: Optional[RenkDogrulayici] = None,
+                 mod: AlgilamaModu = AlgilamaModu.SADECE_HSV):
+        self.hsv_algilayici = KirmiziAlgilayici(hsv_ayar)
+        self.yolo = yolo
+        self.renk = renk
+        self.mod = mod
+        self._hsv_ayar = hsv_ayar
+
+    # ── Debug property proxy'leri (HSV paneli için) ──
+    @property
+    def debug_aktif(self):
+        return self.hsv_algilayici.debug_aktif
+
+    @debug_aktif.setter
+    def debug_aktif(self, v):
+        self.hsv_algilayici.debug_aktif = v
+
+    @property
+    def son_maske(self):
+        return self.hsv_algilayici.son_maske
+
+    @property
+    def son_edges(self):
+        return self.hsv_algilayici.son_edges
+
+    @property
+    def son_konturlar(self):
+        return self.hsv_algilayici.son_konturlar
+
+    def algila(self, kare: np.ndarray, uzak_nesneler: bool = False) -> List[Tuple]:
+        """Ana algılama metodu — moda göre yönlendirir. uzak_nesneler=True: long-range mode."""
+        if self.mod == AlgilamaModu.SADECE_HSV:
+            return self._sadece_hsv(kare, uzak_nesneler)
+        elif self.mod == AlgilamaModu.SADECE_YOLO:
+            return self._sadece_yolo(kare)
+        else:
+            return self._hibrit(kare)
+
+    def _sadece_hsv(self, kare: np.ndarray, uzak_nesneler: bool = False) -> List[Tuple]:
+        """Sadece HSV algılama — tüm kırmızı tespitler tehdit."""
+        hsv_sonuc = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
+        return [
+            (bx, by, bw, bh, alan, tip, 1.0, "kirmizi", "hsv")
+            for bx, by, bw, bh, alan, tip in hsv_sonuc
+        ]
+
+    def _sadece_yolo(self, kare: np.ndarray) -> List[Tuple]:
+        """Sadece YOLO algılama — hız gerektiren durumlar için."""
+        if not self.yolo or not self.yolo.hazir:
+            return []
+        # HSV debug paneli açıksa arka planda maske hesapla
+        if self.hsv_algilayici.debug_aktif:
+            self.hsv_algilayici.algila(kare)
+        yolo_sonuc = self.yolo.algila(kare)
+        sonuclar: List[Tuple] = []
+        for bx, by, bw, bh, alan, sinif, guven in yolo_sonuc:
+            renk = self.renk.siniflandir(kare, bx, by, bw, bh) if self.renk else "bilinmiyor"
+            sonuclar.append((bx, by, bw, bh, alan, sinif, guven, renk, "yolo"))
+        return sonuclar
+
+    def _hibrit(self, kare: np.ndarray, uzak_nesneler: bool = False) -> List[Tuple]:
+        """
+        Hibrit mod — en güçlü algılama:
+        1. YOLO ile nesne algıla
+        2. Her YOLO tespitini HSV renk doğrulamasıyla zenginleştir
+        3. YOLO'nun kaçırdığı kırmızı nesneleri HSV ile bul (yedek)
+        uzak_nesneler=True: long-range mode için min_alan azalt
+        """
+        sonuclar: List[Tuple] = []
+
+        # 1. YOLO tespitleri — birincil algılama
+        if self.yolo and self.yolo.hazir:
+            yolo_sonuc = self.yolo.algila(kare)
+            for bx, by, bw, bh, alan, sinif, guven in yolo_sonuc:
+                renk = (self.renk.siniflandir(kare, bx, by, bw, bh)
+                        if self.renk else "bilinmiyor")
+                sonuclar.append((bx, by, bw, bh, alan, sinif, guven, renk, "hibrit"))
+
+        # 2. HSV yedek algılama — YOLO ile örtüşmeyen kırmızı nesneler (uzak mod desteği)
+        hsv_sonuc = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
+        for bx, by, bw, bh, alan, tip in hsv_sonuc:
+            ortusme = False
+            for s in sonuclar:
+                iou = self._iou(bx, by, bw, bh, s[0], s[1], s[2], s[3])
+                if iou > 0.3:
+                    ortusme = True
+                    break
+            if not ortusme:
+                sonuclar.append((bx, by, bw, bh, alan, tip, 0.8, "kirmizi", "hsv"))
+
+        return sonuclar
+
+    @staticmethod
+    def _iou(x1, y1, w1, h1, x2, y2, w2, h2) -> float:
+        """Intersection over Union hesapla."""
+        xa = max(x1, x2)
+        ya = max(y1, y2)
+        xb = min(x1 + w1, x2 + w2)
+        yb = min(y1 + h1, y2 + h2)
+        kesisim = max(0, xb - xa) * max(0, yb - ya)
+        birlesim = w1 * h1 + w2 * h2 - kesisim
+        return kesisim / max(birlesim, 1)
+
+
+# ═══════════════════ KALMAN TAKİP FİLTRESİ ═════════════════════════════
+
+class KalmanTakip:
+    """
+    4-durumlu Kalman filtresi — tek bir hedef için.
+    Durum vektörü: [x, y, vx, vy]
+    Ölçüm: [x, y] (piksel koordinatları)
+    Sabit hız modeli (constant velocity) — hareketli drone/uçak için ideal.
+    """
+
+    def __init__(self, dt: float = 1.0 / 30.0):
+        self.kf = cv2.KalmanFilter(4, 2)
+        self.kf.transitionMatrix = np.array([
+            [1, 0, dt, 0],
+            [0, 1, 0, dt],
+            [0, 0, 1,  0],
+            [0, 0, 0,  1],
+        ], dtype=np.float32)
+        self.kf.measurementMatrix = np.array([
+            [1, 0, 0, 0],
+            [0, 1, 0, 0],
+        ], dtype=np.float32)
+        # ── Optimize Edilmiş Kovaryans ──
+        # processNoiseCov düşük: hızlı hareket tespiti
+        # measurementNoiseCov düşük: ölçüme güven
+        self.kf.processNoiseCov = np.eye(4, dtype=np.float32) * 0.008        # Azaltıldı: daha agresif
+        self.kf.measurementNoiseCov = np.eye(2, dtype=np.float32) * 0.15    # Azaltıldı: ölçüme daha çok güven
+        self.kf.errorCovPost = np.eye(4, dtype=np.float32)
+        self._basladi = False
+
+    def baslat(self, x: float, y: float):
+        """İlk ölçümle filtreyi başlat."""
+        self.kf.statePost = np.array([[x], [y], [0], [0]], dtype=np.float32)
+        self._basladi = True
+
+    @property
+    def aktif(self) -> bool:
+        return self._basladi
+
+    def tahmin(self) -> Tuple[float, float, float, float]:
+        """Bir adım ileri tahmin. Döner: (x, y, vx, vy)"""
+        if not self._basladi:
+            return 0.0, 0.0, 0.0, 0.0
+        s = self.kf.predict().flatten()  # (4,1) -> (4,)
+        return float(s[0]), float(s[1]), float(s[2]), float(s[3])
+
+    def guncelle(self, x: float, y: float) -> Tuple[float, float, float, float]:
+        """Ölçüm ile durumu düzelt. Döner: (x, y, vx, vy)"""
+        if not self._basladi:
+            self.baslat(x, y)
+            return x, y, 0.0, 0.0
+        self.kf.predict()
+        olcum = np.array([[x], [y]], dtype=np.float32)
+        s = self.kf.correct(olcum).flatten()  # (4,1) -> (4,)
+        return float(s[0]), float(s[1]), float(s[2]), float(s[3])
+
+
+# ═══════════════════ PID KONTROLCÜ ═════════════════════════════════════
+
+class PIDKontrolcu:
+    """
+    PID kontrolcü — servo motor yönlendirme için.
+    Anti-windup ve çıkış sınırlaması dahil.
+    """
+
+    def __init__(self, kp: float = PID_KP, ki: float = PID_KI,
+                 kd: float = PID_KD, clamp: Tuple[float, float] = (-45.0, 45.0)):
+        self.kp = kp
+        self.ki = ki
+        self.kd = kd
+        self.clamp_min, self.clamp_max = clamp
+        self._integral = 0.0
+        self._onceki_hata = 0.0
+        self._onceki_zaman = time.time()
+
+    def hesapla(self, hata: float) -> float:
+        """
+        Hata değerinden PID çıkışı hesaplar.
+        hata: hedef pozisyon - mevcut pozisyon (piksel veya açı)
+        """
+        simdi = time.time()
+        dt = simdi - self._onceki_zaman
+        if dt <= 0:
+            dt = 1e-6
+        self._onceki_zaman = simdi
+
+        # Oransal (P) — en önemli bileşen
+        p = self.kp * hata
+
+        # İntegral (I) — anti-windup
+        self._integral += hata * dt
+        self._integral = max(self.clamp_min / max(self.ki, 1e-6),
+                             min(self.clamp_max / max(self.ki, 1e-6),
+                                 self._integral))
+        i = self.ki * self._integral
+
+        # Türev (D) — hızlı hareket dampingine — salınım azaltma
+        d = self.kd * (hata - self._onceki_hata) / dt
+        self._onceki_hata = hata
+
+        # Toplam çıkış — sınırla
+        cikis = p + i + d
+        return max(self.clamp_min, min(self.clamp_max, cikis))
+
+    def sifirla(self):
+        """Kontrolcüyü sıfırla (hedef değiştiğinde)."""
+        self._integral = 0.0
+        self._onceki_hata = 0.0
+        self._onceki_zaman = time.time()
+
+
+# ═══════════════════ PERFORMANS LOG ════════════════════════════════════
+
+class PerformansLog:
+    """
+    Sistem performans metriklerini CSV dosyasına kaydeder.
+    Her satır: zaman, fps, hedef_sayisi, kilitli_id, delta_x, delta_y,
+               servo_pan, servo_tilt, algilama_ms, mod
+    """
+
+    def __init__(self, aktif: bool = True):
+        self.aktif = aktif
+        self._dosya = None
+        self._writer = None
+        self._baslangic = time.time()
+        if aktif:
+            self._dosya_olustur()
+
+    def _dosya_olustur(self):
+        zaman = time.strftime("%Y%m%d_%H%M%S")
+        dosya_adi = os.path.join(os.path.dirname(__file__),
+                                 f"performans_{zaman}.csv")
+        try:
+            self._dosya = open(dosya_adi, "w", newline="", encoding="utf-8")
+            self._writer = csv.writer(self._dosya)
+            self._writer.writerow([
+                "zaman_ms", "fps", "hedef_sayisi", "tehdit_sayisi",
+                "kilitli_id", "delta_x", "delta_y",
+                "servo_pan", "servo_tilt", "algilama_modu",
+                "ates_hazir", "oncelik_puani"
+            ])
+            print(f"[LOG] Performans dosyası: {dosya_adi}")
+        except Exception as e:
+            print(f"[LOG HATA] Dosya oluşturulamadı: {e}")
+            self.aktif = False
+
+    def kaydet(self, fps, hedef_sayisi, tehdit_sayisi, kilitli_id,
+               delta_x, delta_y, servo_pan, servo_tilt,
+               algilama_modu, ates_hazir, oncelik_puani):
+        if not self.aktif or not self._writer:
+            return
+        try:
+            zaman_ms = int((time.time() - self._baslangic) * 1000)
+            self._writer.writerow([
+                zaman_ms, f"{fps:.0f}", hedef_sayisi, tehdit_sayisi,
+                kilitli_id or "", f"{delta_x:.1f}", f"{delta_y:.1f}",
+                f"{servo_pan:.2f}", f"{servo_tilt:.2f}",
+                algilama_modu, ates_hazir, f"{oncelik_puani:.2f}"
+            ])
+        except Exception:
+            pass  # Log hatası sistemi durdurmamalı
+
+    def kapat(self):
+        if self._dosya:
+            try:
+                self._dosya.close()
+            except Exception:
+                pass
+
 
 # ═══════════════════════ HEDEF TAKİP MOTORU ════════════════════════════
 
 class HedefTakipMotoru:
-    """Centroid tabanlı basit hedef takip sistemi."""
+    """
+    Gelişmiş hedef takip sistemi.
+    • Kalman filtresi ile düzgün takip
+    • EMA (Exponential Moving Average) düzleştirme
+    • Hız vektörü hesaplama (deque ile son N konum)
+    • Kayıp hedef kurtarma (Kalman ile tahmin)
+    • Hedef önceliklendirme (mesafe + hareket + güven + merkez yakınlığı)
+    """
 
     def __init__(self, hsv_ayar: HSVAyarlari):
         self.hedefler: List[Hedef] = []
         self._id = 0
-        self.maks_kayip = 15
-        self.esleme_mesafe = 130
+        self.maks_kayip = 15  # Kalman ile daha uzun süre takip edebiliriz
+        self.esleme_mesafe = 100
+        self.esleme_mesafe_uzak = 150  # Uzak nesneler için daha göniş
         self._hsv = hsv_ayar
+        # Per-hedef Kalman filtreleri
+        self._kalmanlar: dict = {}        # {hedef_id: KalmanTakip}
+        self._konum_gecmisi: dict = {}    # {hedef_id: deque(maxlen=4)} — Ghost trail temizliği için azaltıldı
+        self._ema_x: dict = {}            # {hedef_id: float}
+        self._ema_y: dict = {}            # {hedef_id: float}
+        self._lock_ozellikleri: dict = {} # {hedef_id: lock_strength} — Kilitleme stabilitesi
+        self._uzak_nesneler: set = set()  # {hedef_id} — 3m+ uzak nesneler
 
     def guncelle(self, tespitler, azimut, gov, gen, yuk):
+        """
+        Hedef takibi güncelle. İlk çağrı sonrası, uzak nesneleri kontrol et
+        ve gerekirse yeniden algıla.
+        """
         eslenmis: set = set()
 
         for hedef in self.hedefler:
             en_yakin, en_d = -1, float("inf")
+
+            # Kalman ile tahmin yap (kayıp hedef kurtarma)
+            kalman = self._kalmanlar.get(hedef.id)
+            if kalman and kalman.aktif:
+                tx, ty, tvx, tvy = kalman.tahmin()
+                hedef.tahmin_x = tx
+                hedef.tahmin_y = ty
+            else:
+                hedef.tahmin_x = float(hedef.x)
+                hedef.tahmin_y = float(hedef.y)
+
             for ti, t in enumerate(tespitler):
                 if ti in eslenmis:
                     continue
                 cx = t[0] + t[2] // 2
                 cy = t[1] + t[3] // 2
-                d = math.hypot(cx - hedef.x, cy - hedef.y)
-                if d < en_d and d < self.esleme_mesafe:
+                # Kalman tahminine göre mesafe (daha isabetli eşleme)
+                ref_x = hedef.tahmin_x if kalman and kalman.aktif else hedef.x
+                ref_y = hedef.tahmin_y if kalman and kalman.aktif else hedef.y
+                d = math.hypot(cx - ref_x, cy - ref_y)
+                # Uzak nesneler için daha geniş eşleme bantı
+                esleme_dist = self.esleme_mesafe_uzak if hedef.id in self._uzak_nesneler else self.esleme_mesafe
+                if d < en_d and d < esleme_dist:
                     en_d, en_yakin = d, ti
 
             if en_yakin >= 0:
                 t = tespitler[en_yakin]
-                hedef.x         = t[0] + t[2] // 2
-                hedef.y         = t[1] + t[3] // 2
+                raw_cx = t[0] + t[2] // 2
+                raw_cy = t[1] + t[3] // 2
+
+                # Kalman güncelle
+                if hedef.id not in self._kalmanlar:
+                    self._kalmanlar[hedef.id] = KalmanTakip()
+                kf = self._kalmanlar[hedef.id]
+                kx, ky, kvx, kvy = kf.guncelle(float(raw_cx), float(raw_cy))
+
+                # EMA düzleştirme
+                alpha = EMA_ALPHA
+                if hedef.id in self._ema_x:
+                    ema_x = alpha * kx + (1 - alpha) * self._ema_x[hedef.id]
+                    ema_y = alpha * ky + (1 - alpha) * self._ema_y[hedef.id]
+                else:
+                    ema_x, ema_y = kx, ky
+                self._ema_x[hedef.id] = ema_x
+                self._ema_y[hedef.id] = ema_y
+
+                # Konum geçmişi (hız hesaplama için) — Azaltıldı: 8→4 (ghost trail temizliği)
+                if hedef.id not in self._konum_gecmisi:
+                    self._konum_gecmisi[hedef.id] = deque(maxlen=4)
+                self._konum_gecmisi[hedef.id].append((raw_cx, raw_cy, time.time()))
+                # Kilitleme stabilitesi artır — Uzak nesneler için 2x hızlı
+                if hedef.id not in self._lock_ozellikleri:
+                    self._lock_ozellikleri[hedef.id] = 0.0
+                mesafe_tahmin = self._mesafe(t[4])
+                is_uzak = mesafe_tahmin >= self._hsv.mesafe_esik_uzak
+                if is_uzak:
+                    self._uzak_nesneler.add(hedef.id)
+                    lock_boost = 0.55  # MAKSIMUM hızlı (4x — ultra agresif uzak kilitleme, ~2 frame)
+                else:
+                    self._uzak_nesneler.discard(hedef.id)
+                    lock_boost = 0.15  # Normal hız
+                self._lock_ozellikleri[hedef.id] = min(1.0, self._lock_ozellikleri[hedef.id] + lock_boost)
+
+                # Hız hesapla (son 3+ konum varsa)
+                gecmis = self._konum_gecmisi[hedef.id]
+                if len(gecmis) >= 3:
+                    x0, y0, t0 = gecmis[0]
+                    x1, y1, t1 = gecmis[-1]
+                    dt = t1 - t0
+                    if dt > 0:
+                        hedef.hiz_x = (x1 - x0) / dt
+                        hedef.hiz_y = (y1 - y0) / dt
+                else:
+                    hedef.hiz_x = kvx * 30  # Kalman hızını piksel/saniye'ye çevir
+                    hedef.hiz_y = kvy * 30
+
+                # Hedef bilgilerini güncelle
+                hedef.x         = int(ema_x)
+                hedef.y         = int(ema_y)
+                hedef.filtered_x = ema_x
+                hedef.filtered_y = ema_y
                 hedef.genislik  = t[2]
                 hedef.yukseklik = t[3]
                 hedef.alan      = t[4]
                 hedef.kayip_kare = 0
-                hedef.tehdit    = True   # Kırmızı nesne = tehdit
+                # Hibrit algılama bilgileri
+                renk = t[7] if len(t) > 7 else "kirmizi"
+                hedef.renk_sinif = renk
+                hedef.dost = renk in ("mavi", "yesil")
+                hedef.tehdit = (renk == "kirmizi")
+                hedef.sinif = t[5] if len(t) > 5 else ""
+                hedef.guven = t[6] if len(t) > 6 else 0.0
+                hedef.kaynak = t[8] if len(t) > 8 else "hsv"
                 hedef.aci = self._px_aci(hedef.x, azimut, gov, gen)
                 hedef.yukselti_aci = self._px_yukselti(hedef.y, yuk)
+                # ── Hızlı Hareket Tahmini (Frame Exit Prevention) ──
+                h_norm = math.hypot(hedef.hiz_x, hedef.hiz_y)
+                if h_norm > 80:  # Hızlı hareket eşiği (piksel/saniye)
+                    # Velocity vektörünü açılara çevir (1 saniye ileri tahmin)
+                    next_x = hedef.x + hedef.hiz_x / 30.0
+                    next_y = hedef.y + hedef.hiz_y / 30.0
+                    hedef.tahmin_aci = self._px_aci(int(next_x), azimut, gov, gen)
+                    hedef.tahmin_yuk = self._px_yukselti(int(next_y), yuk)
                 hedef.mesafe_tahmini = self._mesafe(t[4])
                 eslenmis.add(en_yakin)
             else:
                 hedef.kayip_kare += 1
+                # ── Kayıp Hedef Kurtarma: Kalman tahmini ile konum güncelle ──
+                if kalman and kalman.aktif and hedef.kayip_kare <= 8:
+                    tx, ty, _, _ = kalman.tahmin()
+                    hedef.tahmin_x = tx
+                    hedef.tahmin_y = ty
+                    # İlk birkaç karede tahmini konumu kullan
+                    if hedef.kayip_kare <= 4:
+                        hedef.x = int(tx)
+                        hedef.y = int(ty)
 
-        self.hedefler = [h for h in self.hedefler if h.kayip_kare < self.maks_kayip]
+        # Kayıp hedefleri temizle + ilişkili verileri sil
+        kalan = []
+        for h in self.hedefler:
+            if h.kayip_kare < self.maks_kayip:
+                kalan.append(h)
+            else:
+                # Temizle
+                self._kalmanlar.pop(h.id, None)
+                self._konum_gecmisi.pop(h.id, None)
+                self._ema_x.pop(h.id, None)
+                self._ema_y.pop(h.id, None)
+                self._lock_ozellikleri.pop(h.id, None)  # Kilitleme özellikleri temizle
+        self.hedefler = kalan
 
+        # Yeni hedefler oluştur
         for ti, t in enumerate(tespitler):
             if ti in eslenmis:
                 continue
             self._id += 1
             cx, cy = t[0] + t[2] // 2, t[1] + t[3] // 2
+            renk = t[7] if len(t) > 7 else "kirmizi"
+
+            # Yeni hedef için Kalman başlat
+            kf = KalmanTakip()
+            kf.baslat(float(cx), float(cy))
+            self._kalmanlar[self._id] = kf
+            self._konum_gecmisi[self._id] = deque(maxlen=4)  # Azaltılmış: hızlı nesneler için
+            self._konum_gecmisi[self._id].append((cx, cy, time.time()))
+            self._ema_x[self._id] = float(cx)
+            self._ema_y[self._id] = float(cy)
+            self._lock_ozellikleri[self._id] = 0.0  # Yeni hedef, kilitleme başçık
+
             yeni = Hedef(
                 id=self._id, x=cx, y=cy,
                 genislik=t[2], yukseklik=t[3], alan=t[4],
                 mesafe_tahmini=self._mesafe(t[4]),
                 aci=self._px_aci(cx, azimut, gov, gen),
                 yukselti_aci=self._px_yukselti(cy, yuk),
-                tehdit=True,  # Kırmızı nesne = tehdit
+                tehdit=(renk == "kirmizi"),
+                sinif=t[5] if len(t) > 5 else "",
+                guven=t[6] if len(t) > 6 else 0.0,
+                renk_sinif=renk,
+                dost=renk in ("mavi", "yesil"),
+                kaynak=t[8] if len(t) > 8 else "hsv",
+                filtered_x=float(cx),
+                filtered_y=float(cy),
             )
             self.hedefler.append(yeni)
+
+        # ── Hedef Önceliklendirme ──
+        self._oncelik_hesapla(gen, yuk)
+
+    def _oncelik_hesapla(self, gen: int, yuk: int):
+        """
+        Her tehdit hedefine öncelik puanı ata.
+        Kriter ağırlıkları:
+          • Mesafe yakınlığı:  %30  (yakın = daha tehlikeli)
+          • Merkez yakınlığı: %25  (nisangaha yakın = öncelikli)
+          • Hız/hareket:      %15  (hızlı hareket = tehlikeli)
+          • Stabilite:        %15  (düşük kayıp = daha güvenilir)
+          • YOLO güven:       %15  (yüksek güven = daha güvenilir)
+        """
+        merkez_x = gen / 2.0
+        merkez_y = yuk / 2.0
+        maks_mesafe = math.hypot(gen, yuk)
+
+        for h in self.hedefler:
+            if not h.tehdit or h.vuruldu:
+                h.oncelik_puani = 0.0
+                continue
+
+            # Mesafe puanı (yakın = yüksek puan, normalize 0-1)
+            mesafe_puan = max(0, 1.0 - h.mesafe_tahmini / 500.0)
+
+            # Merkez yakınlığı (nisangaha yakın = yüksek puan)
+            merkez_d = math.hypot(h.x - merkez_x, h.y - merkez_y)
+            merkez_puan = max(0, 1.0 - merkez_d / max(maks_mesafe / 2, 1))
+
+            # Hız puanı (hızlı = yüksek puan — tehlikeli)
+            hiz = math.hypot(h.hiz_x, h.hiz_y)
+            hiz_puan = min(1.0, hiz / 300.0)
+
+            # Stabilite puanı (düşük kayıp = yüksek)
+            stabilite_puan = max(0, 1.0 - h.kayip_kare / self.maks_kayip)
+
+            # YOLO güven puanı
+            guven_puan = h.guven if h.guven > 0 else 0.5
+
+            # Ağırlıklı toplam
+            h.oncelik_puani = (
+                0.30 * mesafe_puan +
+                0.25 * merkez_puan +
+                0.15 * hiz_puan +
+                0.15 * stabilite_puan +
+                0.15 * guven_puan
+            )
 
     @staticmethod
     def _px_aci(px, azimut, gov, gen):
@@ -238,6 +1199,11 @@ class HedefTakipMotoru:
 
     def _mesafe(self, alan):
         return self._hsv.mesafe_k / math.sqrt(max(alan, 1))
+
+    @property
+    def uzak_nesneler_var(self) -> bool:
+        """3m+ uzak nesnelerin takip edilip edilmediğini döner."""
+        return len(self._uzak_nesneler) > 0
 
 
 # ═══════════════════ SİMÜLASYON MOTORU ═════════════════════════════════
@@ -274,8 +1240,6 @@ class SimulasyonMotoru:
     def goruyor_mu(h, azimut, gov):
         return abs(h.aci - azimut) <= gov / 2.0
 
-        return abs(h.aci - azimut) <= gov / 2.0
-
 
 # ═══════════════════════ KAMERA GÖRÜNÜMÜ ═══════════════════════════════
 
@@ -296,6 +1260,7 @@ class KameraGorunumu(QWidget):
         self._atis_efekti = 0
         self._kilitli_id: Optional[int] = None  # oto-kilit hedef ID
         self._fps_gercek = 0.0
+        self._ates_hazir = False  # Ateş doğrulama durumu
 
     def hedefleri_ayarla(self, lst):
         self._hedefler = lst
@@ -362,8 +1327,10 @@ class KameraGorunumu(QWidget):
         p.setPen(QPen(COL_CYAN, 1.5))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPolygon(pts)
+        # Nişangah dış halka — kamera modunda geçici olarak küçült (görünürlük için)
+        halka_r = 55 if self.kamera_modu else 70
         p.setPen(QPen(COL_CYAN_DIM, 1))
-        p.drawEllipse(QPointF(cx, cy), 70, 70)
+        p.drawEllipse(QPointF(cx, cy), halka_r, halka_r)
 
     def _hud_cerceve(self, p, w, h):
         p.setPen(QPen(COL_CYAN_MID, 2))
@@ -420,7 +1387,13 @@ class KameraGorunumu(QWidget):
                 bw = int(hedef.sim_boyut * 2)
                 bhv = int(hedef.sim_boyut * 2)
 
-            renk = COL_RED if hedef.tehdit else COL_CYAN
+            # Renk: kırmızı=düşman, mavi/yeşil=dost, bilinmiyor=cyan
+            if hedef.dost:
+                renk = COL_BLUE if hedef.renk_sinif == "mavi" else COL_GREEN
+            elif hedef.tehdit:
+                renk = COL_RED
+            else:
+                renk = COL_CYAN
             kilitli = hedef.id == self._kilitli_id
 
             # Simülasyonda parlayan gövde
@@ -432,7 +1405,7 @@ class KameraGorunumu(QWidget):
                 p.setBrush(QBrush(gr)); p.setPen(Qt.PenStyle.NoPen)
                 p.drawEllipse(QPointF(bx, by), bw * 0.55, bhv * 0.55)
 
-            # Animasyonlu köşe kilidi
+            # Animasyonlu köşe kilidi — Lock Strength Göz Önüne Alan
             faz = (self._tik * 0.05 + hedef.id) % 1.0
             nabiz = 1.0 + 0.1 * math.sin(faz * math.pi * 2)
 
@@ -464,8 +1437,8 @@ class KameraGorunumu(QWidget):
 
             # Kilitli hedef: nişan çizgisi + "KİLİTLİ" yazısı
             if kilitli:
-                p.setPen(QPen(COL_AMBER, 1)) # Solid line for text border
-                p.setFont(QFont(FONT_MONO, 9, QFont.Weight.Bold))
+                p.setPen(QPen(COL_AMBER, 1))
+                p.setFont(_FONT_MONO_9B)
                 p.drawText(sol, ust - 30, "► KİLİTLİ ◄")
 
             # Tehdit halkaları
@@ -479,20 +1452,94 @@ class KameraGorunumu(QWidget):
                         int((dn + i * 90) * 16), int(35 * 16),
                     )
 
-            # Etiket
+            # Etiket (dost/düşman + YOLO bilgisi)
             p.setPen(QPen(renk, 1))
-            p.setFont(QFont(FONT_MONO, 8))
-            et = f"THD-{hedef.id:03d}" if hedef.tehdit else f"OBJ-{hedef.id:03d}"
+            p.setFont(_FONT_MONO_8)
+            if hedef.dost:
+                et = f"DST-{hedef.id:03d}"
+            elif hedef.tehdit:
+                et = f"THD-{hedef.id:03d}"
+            else:
+                et = f"OBJ-{hedef.id:03d}"
+            # YOLO sınıf ve güven bilgisi
+            if hedef.sinif:
+                et += f" [{hedef.sinif}]"
+            if hedef.guven > 0:
+                et += f" {hedef.guven:.0%}"
             p.drawText(sol, ust - 14, et)
-            bl = f"{hedef.aci:.1f}°"
-            p.drawText(sol, alt + 16, bl)
+            p.drawText(sol, alt + 16, f"{hedef.aci:.1f}°")
+            # Mesafe bilgisi
+            p.drawText(sol, alt + 30, f"{hedef.mesafe_tahmini:.0f}m")
+            # Delta bilgisi (kilitli hedefte göster)
+            if kilitli and (hedef.delta_x != 0 or hedef.delta_y != 0):
+                p.drawText(sol, alt + 44,
+                           f"Δx:{hedef.delta_x:.0f} Δy:{hedef.delta_y:.0f}")
+
+            # ── Öncelik puanı göster (tehdit hedeflerde) ──
+            if hedef.tehdit and hedef.oncelik_puani > 0:
+                p.setPen(QPen(COL_AMBER, 1))
+                p.drawText(sag + 4, ust + 10,
+                           f"P:{hedef.oncelik_puani:.2f}")
+
+            # ── Hız Vektörü Oku ──
+            if self.kamera_modu and (abs(hedef.hiz_x) > 5 or abs(hedef.hiz_y) > 5):
+                kw = self._kare.width() if self._kare else 1280
+                kh2 = self._kare.height() if self._kare else 720
+                # Hız vektörünü ekran koordinatına çevir
+                vx_px = hedef.hiz_x * 0.15 * w / max(kw, 1)
+                vy_px = hedef.hiz_y * 0.15 * h / max(kh2, 1)
+                # Maksimum uzunluk sınırla
+                v_len = math.hypot(vx_px, vy_px)
+                if v_len > 60:
+                    vx_px *= 60 / v_len
+                    vy_px *= 60 / v_len
+                p.setPen(QPen(COL_GREEN, 2))
+                ok_x = bx + vx_px
+                ok_y = by + vy_px
+                p.drawLine(QPointF(bx, by), QPointF(ok_x, ok_y))
+                # Ok ucu
+                if v_len > 8:
+                    aci_r = math.atan2(vy_px, vx_px)
+                    ok_boy = 8
+                    for yp in [0.5, -0.5]:
+                        px = ok_x - ok_boy * math.cos(aci_r + yp)
+                        py = ok_y - ok_boy * math.sin(aci_r + yp)
+                        p.drawLine(QPointF(ok_x, ok_y), QPointF(px, py))
+
+            # ── Kalman Tahmin Çemberi (kayıp kare sırasında) ──
+            if hedef.kayip_kare > 0 and (hedef.tahmin_x > 0 or hedef.tahmin_y > 0):
+                if self.kamera_modu and self._kare:
+                    kw = self._kare.width()
+                    kh2 = self._kare.height()
+                    thx = int(hedef.tahmin_x * w / max(kw, 1))
+                    thy = int(hedef.tahmin_y * h / max(kh2, 1))
+                else:
+                    thx, thy = bx, by
+                p.setPen(QPen(QColor(255, 255, 0, 120), 1.5, Qt.PenStyle.DashLine))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                tahmin_r = 15 + hedef.kayip_kare * 3
+                p.drawEllipse(QPointF(thx, thy), tahmin_r, tahmin_r)
+                p.setFont(_FONT_MONO_7)
+                p.setPen(QPen(QColor(255, 255, 0, 150), 1))
+                p.drawText(thx + tahmin_r + 2, thy - 4, "TAHMİN")
+
+        # ── Ateş Hazır Göstergesi (ekran ortasında) ──
+        if self._ates_hazir:
+            p.setPen(QPen(COL_GREEN, 3))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            cx, cy = w // 2, h // 2
+            p.drawEllipse(QPointF(cx, cy), 35, 35)
+            p.setFont(_FONT_MONO_10B)
+            p.setPen(QPen(COL_GREEN, 1))
+            p.drawText(cx - 45, cy + 55, "ATEŞ HAZIR")
 
     def _telemetri(self, p, w, h):
-        p.setFont(QFont(FONT_MONO, 10))
+        p.setFont(_FONT_MONO_10)
         p.setPen(QPen(COL_TEXT, 1))
         x0, y0 = 18, 28
         mod = "KAMERA" if self.kamera_modu else "SİMÜLASYON"
         ts = sum(1 for t in self._hedefler if t.tehdit)
+        ds = sum(1 for t in self._hedefler if t.dost)
         gov_t = sum(1 for t in self._hedefler
                     if t.tehdit and abs(t.aci - self.azimut) <= self.gov / 2)
         kilit_str = f"THD-{self._kilitli_id:03d}" if self._kilitli_id else "YOK"
@@ -501,7 +1548,7 @@ class KameraGorunumu(QWidget):
             f"AZİMUT    {self.azimut:06.2f}°",
             f"GÖV       {self.gov:.0f}°",
             f"ARALIK    {MIN_AZIMUT:.0f}° — {MAX_AZIMUT:.0f}°",
-            f"HEDEF     {len(self._hedefler)}  ({ts} TEHDİT)",
+            f"HEDEF     {len(self._hedefler)}  ({ts} THD / {ds} DST)",
             f"GÖV THD   {gov_t}",
             f"KİLİT     {kilit_str}",
             f"FPS       {self._fps_gercek:.0f}",
@@ -510,7 +1557,7 @@ class KameraGorunumu(QWidget):
 
         # Alt kerteriz
         p.setPen(QPen(COL_CYAN_MID, 1))
-        p.setFont(QFont(FONT_MONO, 8))
+        p.setFont(_FONT_MONO_8)
         cy = h - 20
         yg = self.gov / 2
         for do in range(-30, 31, 10):
@@ -610,6 +1657,9 @@ class RadarWidget(QWidget):
             if h.tehdit:
                 rk = COL_RED if grn else COL_RED_MID
                 nr = 5 if grn else 3
+            elif h.dost:
+                rk = COL_BLUE if grn else COL_BLUE_DIM
+                nr = 4 if grn else 2.5
             else:
                 rk = COL_CYAN if grn else COL_CYAN_DIM
                 nr = 4 if grn else 2.5
@@ -636,7 +1686,7 @@ class RadarWidget(QWidget):
 
         # Yön etiketleri
         p.setPen(QPen(COL_TEXT, 1))
-        p.setFont(QFont(FONT_MONO, 7))
+        p.setFont(_FONT_MONO_7)
         for et, ac in [("İLERİ", MERKEZ_AZIMUT), ("0°", MIN_AZIMUT), ("135°", MAX_AZIMUT)]:
             ea3 = math.radians(157.5 - ac)
             p.drawText(int(cx + (r + 13) * math.cos(ea3) - 10),
@@ -712,7 +1762,8 @@ class DurumPaneli(QWidget):
         # Servo açı çıkışı
         self.servo_pan  = MERKEZ_AZIMUT
         self.servo_tilt = 0.0
-        self.setFixedHeight(260)
+        self._ates_hazir = False
+        self.setFixedHeight(280)
 
     def hedefleri_ayarla(self, lst):
         self._hedefler = lst
@@ -728,14 +1779,15 @@ class DurumPaneli(QWidget):
         p.drawRect(1, 1, w - 2, h - 2)
 
         p.setPen(QPen(COL_CYAN, 1))
-        p.setFont(QFont(FONT_MONO, 10, QFont.Weight.Bold))
+        p.setFont(_FONT_MONO_10B)
         p.drawText(12, 20, "◆ SİSTEM DURUMU")
         p.setPen(QPen(COL_PANEL_EDGE, 1))
         p.drawLine(10, 28, w - 10, 28)
 
-        p.setFont(QFont(FONT_MONO, 9))
+        p.setFont(_FONT_MONO_9)
         toplam = len(self._hedefler)
         ts = sum(1 for t in self._hedefler if t.tehdit)
+        ds = sum(1 for t in self._hedefler if t.dost)
         gi = sum(1 for t in self._hedefler if abs(t.aci - self.azimut) <= self.gov / 2)
         gt = sum(1 for t in self._hedefler
                  if t.tehdit and abs(t.aci - self.azimut) <= self.gov / 2)
@@ -749,16 +1801,29 @@ class DurumPaneli(QWidget):
         ms = "KAMERA" if self.kamera_modu else "SİMÜLASYON"
         mr = COL_GREEN if self.kamera_modu else COL_AMBER
 
+        # En yüksek öncelikli hedefin puanı
+        en_oncelikli = None
+        for h in self._hedefler:
+            if h.tehdit and not h.vuruldu:
+                if en_oncelikli is None or h.oncelik_puani > en_oncelikli.oncelik_puani:
+                    en_oncelikli = h
+        oncelik_str = f"{en_oncelikli.oncelik_puani:.2f}" if en_oncelikli else "—"
+
+        ates_str = "✓ HAZIR" if self._ates_hazir else "✗ BEKLE"
+        ates_renk = COL_GREEN if self._ates_hazir else COL_RED
+
         rows = [
             ("MOD",           ms,                       mr),
             ("TAKİP",         f"{toplam} NESNE",        COL_CYAN),
             ("GÖV İÇİ",      f"{gi}",                  COL_CYAN),
             ("TEHDİT",        f"{ts}",                  COL_RED if ts else COL_GREEN),
+            ("DOST",          f"{ds}",                   COL_BLUE if ds else COL_CYAN),
             ("GÖV THD",       f"{gt}",                  COL_RED if gt else COL_GREEN),
             ("İMHA",          f"{self.imha_sayisi}",    COL_GREEN),
-            ("NAMLU AZM",     f"{self.azimut:.1f}°",   COL_CYAN),
             ("SERVO PAN",     f"{self.servo_pan:.1f}°", COL_AMBER),
             ("SERVO TİLT",    f"{self.servo_tilt:.1f}°",COL_AMBER),
+            ("ÖNCELİK",      oncelik_str,              COL_AMBER),
+            ("ATEŞ",          ates_str,                 ates_renk),
             ("SÜRE",          sure,                     COL_AMBER),
             ("DURUM", "⚠ ALARM" if gt else "✓ TARAMA",
              COL_RED if gt else COL_GREEN),
@@ -851,6 +1916,12 @@ class HSVAyarPaneli(QWidget):
         self._slider_olustur("Min Alan", 50, 5000, self.ayarlar.min_alan, yer3, 1)
         ana.addWidget(g3)
 
+        # Varsayılan Ayarlara Sıfırla Butonu
+        sifirla_btn = QPushButton("⟲ VARSAYILAN AYARLARA SIFIRLA")
+        sifirla_btn.setStyleSheet("QPushButton { background-color: #FF6666; color: white; font-weight: bold; padding: 8px; border-radius: 4px; } QPushButton:hover { background-color: #FF4444; }")
+        sifirla_btn.clicked.connect(self._varsayilan_ayarlara_sifirla)
+        ana.addWidget(sifirla_btn)
+
         # Maske önizleme
         onizleme_baslik = QLabel("◆ MASKE ÖNİZLEME")
         onizleme_baslik.setStyleSheet("color:#00FFFF;font-weight:bold;font-size:10px;")
@@ -892,6 +1963,48 @@ class HSVAyarPaneli(QWidget):
 
         a.cekirdek_boyut = self._sliderlar["Çekirdek"].value()
         a.min_alan = self._sliderlar["Min Alan"].value()
+        a.invalidate()  # Numpy önbelleğini geçersiz kıl
+
+    def _varsayilan_ayarlara_sifirla(self):
+        """Tüm HSV ayarlarını varsayılan değerlere sıfırla."""
+        # Varsayılan değerleri ayarla
+        self.ayarlar.h1_min = 0
+        self.ayarlar.h1_max = 30
+        self.ayarlar.s1_min = 155
+        self.ayarlar.s1_max = 255
+        self.ayarlar.v1_min = 160
+        self.ayarlar.v1_max = 255
+
+        self.ayarlar.h2_min = 111
+        self.ayarlar.h2_max = 180
+        self.ayarlar.s2_min = 110
+        self.ayarlar.s2_max = 255
+        self.ayarlar.v2_min = 140
+        self.ayarlar.v2_max = 255
+
+        self.ayarlar.cekirdek_boyut = 5
+        self.ayarlar.min_alan = 800
+
+        # Slider'ları güncelle
+        self._sliderlar["H1 Min"].setValue(self.ayarlar.h1_min)
+        self._sliderlar["H1 Max"].setValue(self.ayarlar.h1_max)
+        self._sliderlar["S1 Min"].setValue(self.ayarlar.s1_min)
+        self._sliderlar["S1 Max"].setValue(self.ayarlar.s1_max)
+        self._sliderlar["V1 Min"].setValue(self.ayarlar.v1_min)
+        self._sliderlar["V1 Max"].setValue(self.ayarlar.v1_max)
+
+        self._sliderlar["H2 Min"].setValue(self.ayarlar.h2_min)
+        self._sliderlar["H2 Max"].setValue(self.ayarlar.h2_max)
+        self._sliderlar["S2 Min"].setValue(self.ayarlar.s2_min)
+        self._sliderlar["S2 Max"].setValue(self.ayarlar.s2_max)
+        self._sliderlar["V2 Min"].setValue(self.ayarlar.v2_min)
+        self._sliderlar["V2 Max"].setValue(self.ayarlar.v2_max)
+
+        self._sliderlar["Çekirdek"].setValue(self.ayarlar.cekirdek_boyut)
+        self._sliderlar["Min Alan"].setValue(self.ayarlar.min_alan)
+
+        # Cache'i güncelle
+        self.ayarlar.invalidate()
             
 
 class KameraWorker(QThread):
@@ -902,13 +2015,15 @@ class KameraWorker(QThread):
     """
     yeni_kare_hazir = pyqtSignal(QImage, list, int, int) # qimg, tespitler, gen, yuk
 
-    def __init__(self, idx, algilayici, aynala=True):
+    def __init__(self, idx, algilayici, aynala=True, takip=None):
         super().__init__()
         self.idx = idx
         self.algilayici = algilayici
+        self.takip = takip  # Takip motoruna erişim (uzak nesneler kontrolü için)
         self.aynala = aynala
         self.running = True
         self._kamera = None
+        self._isleniyor = False  # Kare düşürme bayrağı
 
     def stop(self):
         self.running = False
@@ -917,13 +2032,23 @@ class KameraWorker(QThread):
     def run(self):
         # Windows'ta DSHOW backend'i genellikle daha yüksek FPS ve stabilite sağlar
         self._kamera = cv2.VideoCapture(self.idx, cv2.CAP_DSHOW)
+        if not self._kamera.isOpened():
+            # Fallback: DSHOW olmadan dene
+            self._kamera = cv2.VideoCapture(self.idx)
         
+        if not self._kamera.isOpened():
+            print(f"[HATA] Kamera {self.idx} açılamadı!")
+            return
+
         # Yüksek FPS için MJPG formatını zorla
         self._kamera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
         
-        # Çözünürlüğü 720p yap (Görüntü kalitesi için 640x480'den yükseltildi)
+        # Çözünürlüğü 720p yap
         self._kamera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         self._kamera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        
+        # Dahili kamera arabellek boyutunu küçült (gecikmeyi azaltır)
+        self._kamera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         
         # Maksimum FPS talebi
         self._kamera.set(cv2.CAP_PROP_FPS, 60)
@@ -931,22 +2056,22 @@ class KameraWorker(QThread):
         while self.running:
             ok, kare = self._kamera.read()
             if not ok or kare is None:
-                # Kamera bağlantısı koptuysa veya okunamıyorsa kısa bir süre bekle ve tekrar dene
-                self.msleep(100)
+                self.msleep(50)
                 continue
 
             if self.aynala:
                 kare = cv2.flip(kare, 1)
 
-            # Ağır olan görüntü işleme işlemini burada yapıyoruz
-            tespitler = self.algilayici.algila(kare)
+            # Görüntü işleme (ağır kısım) — Uzak nesneler kontrol et
+            uzak_mod = self.takip.uzak_nesneler_var if self.takip else False
+            tespitler = self.algilayici.algila(kare, uzak_nesneler=uzak_mod)
 
             # BGR -> RGB dönüşümü
             rgb = cv2.cvtColor(kare, cv2.COLOR_BGR2RGB)
             h, w, ch = rgb.shape
             bytes_per_line = ch * w
             
-            # QImage oluştur (copy() kullanıyoruz çünkü rgb verisi bir sonraki karede değişecek)
+            # QImage oluştur
             qimg = QImage(rgb.data, w, h, bytes_per_line, QImage.Format.Format_RGB888).copy()
             
             # Sinyal ile ana thread'e gönder
@@ -975,9 +2100,16 @@ class AnaEkran(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("TEKNOFEST HAVA SAVUNMA SİSTEMİ — KOMUTA KONTROL")
-        self.resize(1440, 850)
         
-        # İkon Ayarı (logo.png dosyası varsa otomatik yüklenir)<
+        # Ekran boyutunu otomatik algıla ve pencereyi uyarla
+        from PyQt6.QtGui import QScreen
+        from PyQt6.QtWidgets import QApplication
+        screen = QApplication.primaryScreen().geometry()
+        optimal_width = int(screen.width() * 0.95)
+        optimal_height = int(screen.height() * 0.95)
+        self.resize(optimal_width, optimal_height)
+        
+        # İkon Ayarı (logo.png dosyası varsa otomatik yüklenir)
         ikon_yolu = os.path.join(os.path.dirname(__file__), "logo.png")
         if os.path.exists(ikon_yolu):
             self.setWindowIcon(QIcon(ikon_yolu))
@@ -985,7 +2117,19 @@ class AnaEkran(QMainWindow):
 
         # Motorlar
         self.hsv_ayar   = HSVAyarlari()
-        self.algilayici = KirmiziAlgilayici(self.hsv_ayar)
+        self.renk_dogrulayici = RenkDogrulayici(self.hsv_ayar)
+        self.yolo_algilayici = YoloAlgilayici(
+            model_yolu=os.path.join(os.path.dirname(__file__), "best (1).pt"),
+            guven_esik=0.5,
+        )
+        self.algilama_modu = AlgilamaModu.SADECE_HSV
+        self.seri_modu = SeriModu.ACI
+        self.algilayici = HibritAlgilayici(
+            self.hsv_ayar,
+            self.yolo_algilayici,
+            self.renk_dogrulayici,
+            self.algilama_modu,
+        )
         self.takip      = HedefTakipMotoru(self.hsv_ayar)
         self.simulasyon = SimulasyonMotoru(adet=14)
 
@@ -993,12 +2137,19 @@ class AnaEkran(QMainWindow):
         self.gov         = VARSAYILAN_GOV
         self.kamera_modu = False
         self.aynala      = True   # kamera aynalama
-        self._rgb_kare: Optional[np.ndarray] = None
         self._kamera_idx = 0
+        
+        # ── Mevcut kameraları tespit et ──
+        self._available_cameras = self._detect_available_cameras(max_cameras=5)
+        print(f"[SİSTEM] Kullanılabilir kameralar: {self._available_cameras}")
 
         # Kamera Worker (Thread yapısı)
         self.kamera_worker: Optional[KameraWorker] = None
-        self._kamera_ac(self._kamera_idx)
+        if self._available_cameras:
+            self._kamera_ac(0)  # İlk mevcut kamerayı aç
+        else:
+            print("[UYARI] Hiçbir kamera tespit edilmedi — simulasyon moduna geçiliyor")
+            self.kamera_modu = False
 
         # Serial port attributes
         self.serial_port: Optional[serial.Serial] = None
@@ -1014,10 +2165,28 @@ class AnaEkran(QMainWindow):
         self._hsv_dock_olustur()
         self._stil_uygula()
 
-        # FPS sayacı
-        self._fps_kareler: list = []
+        # FPS sayacı (deque ile daha verimli)
+        self._fps_kareler: deque = deque(maxlen=120)
         self._son_zaman  = time.time()
         self._kare_sayaci = 0
+
+        # ── PID Kontrolcüler (pan ve tilt eksenleri için ayrı) ──
+        self.pid_pan  = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
+                                     clamp=(-30.0, 30.0))
+        self.pid_tilt = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
+                                     clamp=(-20.0, 20.0))
+        self._onceki_kilitli_id: Optional[int] = None  # Hedef değişince PID sıfırla
+
+        # ── Ateş Doğrulama ──
+        self._ates_hazir = False
+        self._merkez_giris_zamani: Optional[float] = None
+
+        # ── Performans Log ──
+        self.perf_log = PerformansLog(aktif=True)
+
+        # Seri port gönderim hız sınırı (max 20Hz ~ 50ms aralık)
+        self._son_seri_gonderim = 0.0
+        self._SERI_MIN_ARALIK = 0.05  # 50ms = 20Hz
 
         # Zamanlayıcı ~60 FPS
         self._zamanlayici = QTimer(self)
@@ -1025,19 +2194,50 @@ class AnaEkran(QMainWindow):
         self._zamanlayici.start(16)
 
     # ── Kamera ──
+    @staticmethod
+    def _detect_available_cameras(max_cameras=5):
+        """
+        Mevcut kameraları tespit et (0 ile max_cameras-1 arasında).
+        Windows'ta DSHOW backend'ini dener, başarısız olursa default backend'i kullanır.
+        """
+        connected_cameras = []
+        for idx in range(max_cameras):
+            try:
+                cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+                if not cap.isOpened():
+                    # DSHOW olmadan dene
+                    cap = cv2.VideoCapture(idx)
+                
+                if cap.isOpened():
+                    # Kamera açılabildi — bazı temel özellikleri kontrol et
+                    ret, frame = cap.read()
+                    cap.release()
+                    if ret:
+                        connected_cameras.append(idx)
+                        print(f"[KAMERA] Kamera {idx} tespit edildi — {frame.shape}")
+                else:
+                    cap.release()
+            except Exception as e:
+                print(f"[KAMERA TARAMA] Kamera {idx} kontrol hatası: {e}")
+                
+        return connected_cameras
+
     def _kamera_ac(self, idx: int):
         # Önceki worker'ı temizle
         if self.kamera_worker is not None:
             self.kamera_worker.stop()
             self.kamera_worker = None
         
-        if idx < 3: # 0, 1, 2 = Kamera indexleri
-            self.kamera_worker = KameraWorker(idx, self.algilayici, self.aynala)
+        # Simülasyon modu (son seçenek)
+        if idx >= len(self._available_cameras):
+            self.kamera_modu = False
+        else:
+            # Gerçek kamera modu
+            real_camera_idx = self._available_cameras[idx]
+            self.kamera_worker = KameraWorker(real_camera_idx, self.algilayici, self.aynala, self.takip)
             self.kamera_worker.yeni_kare_hazir.connect(self._on_yeni_kare)
             self.kamera_worker.start()
             self.kamera_modu = True
-        else: # 3 = Simülasyon
-            self.kamera_modu = False
 
     def _on_yeni_kare(self, qimg: QImage, tespitler: list, w: int, h: int):
         """Kamera thread'inden gelen yeni kare ve tespitleri işler."""
@@ -1051,7 +2251,9 @@ class AnaEkran(QMainWindow):
         self.goruntu.kare_ayarla(qimg)
         
         # Maske/Kenar/Kontur önizlemeleri (Eğer panel açıksa)
-        if self.hsv_dock.isVisible():
+        panel_gorunur = self.hsv_dock.isVisible()
+        self.algilayici.debug_aktif = panel_gorunur
+        if panel_gorunur:
             self.hsv_panel.maske_widget.image_guncelle(self.algilayici.son_maske)
             self.hsv_panel.kenar_widget.image_guncelle(self.algilayici.son_edges)
             self.hsv_panel.kontur_widget.image_guncelle(self.algilayici.son_konturlar)
@@ -1139,19 +2341,116 @@ class AnaEkran(QMainWindow):
         # Aynalama
         self.chk_aynala = QCheckBox("Kamera Aynala")
         self.chk_aynala.setChecked(True)
-        self.chk_aynala.stateChanged.connect(
-            lambda v: setattr(self, 'aynala', v == Qt.CheckState.Checked.value)
-        )
+        self.chk_aynala.stateChanged.connect(self._aynala_degisti)
         sag.addWidget(self.chk_aynala)
 
-        # Kamera seçimi
+        # Kamera seçimi (dinamik olarak mevcut kameraları listele)
         kam_yer = QHBoxLayout()
         kam_yer.addWidget(QLabel("Kamera:"))
         self.kamera_combo = QComboBox()
-        self.kamera_combo.addItems(["Kamera 0", "Kamera 1", "Kamera 2", "Simülasyon"])
+        
+        # Mevcut kameraları listele
+        kamera_labels = []
+        for cam_idx in self._available_cameras:
+            kamera_labels.append(f"Kamera {cam_idx}")
+        
+        # Simülasyon seçeneğini ekle
+        kamera_labels.append("Simülasyon")
+        
+        self.kamera_combo.addItems(kamera_labels)
         self.kamera_combo.currentIndexChanged.connect(self._kamera_secildi)
         kam_yer.addWidget(self.kamera_combo)
         sag.addLayout(kam_yer)
+
+        # ── Algılama modu seçimi ──
+        lb_alg = QLabel("◆ ALGILAMA AYARLARI")
+        lb_alg.setObjectName("bolumBaslik")
+        sag.addWidget(lb_alg)
+
+        alg_yer = QHBoxLayout()
+        alg_yer.addWidget(QLabel("Mod:"))
+        self.algilama_combo = QComboBox()
+        self.algilama_combo.addItems([m.value for m in AlgilamaModu])
+        self.algilama_combo.currentIndexChanged.connect(self._algilama_modu_degisti)
+        alg_yer.addWidget(self.algilama_combo)
+        sag.addLayout(alg_yer)
+
+        # YOLO güven eşiği
+        yolo_yer = QHBoxLayout()
+        yolo_yer.addWidget(QLabel("YOLO Güven:"))
+        self.yolo_guven_slider = QSlider(Qt.Orientation.Horizontal)
+        self.yolo_guven_slider.setRange(10, 95)
+        self.yolo_guven_slider.setValue(50)
+        self.yolo_guven_slider.valueChanged.connect(self._yolo_guven_degisti)
+        yolo_yer.addWidget(self.yolo_guven_slider)
+        self.yolo_guven_lbl = QLabel("50%")
+        self.yolo_guven_lbl.setFixedWidth(35)
+        yolo_yer.addWidget(self.yolo_guven_lbl)
+        sag.addLayout(yolo_yer)
+
+        # YOLO durum etiketi
+        yolo_hazir = self.yolo_algilayici.hazir
+        self.yolo_durum_lbl = QLabel(
+            "YOLO: HAZIR ✓" if yolo_hazir else "YOLO: DEVRE DIŞI ✗")
+        self.yolo_durum_lbl.setStyleSheet(
+            "color: #00FF66; font-weight: bold;" if yolo_hazir
+            else "color: #FF6666; font-weight: bold;")
+        sag.addWidget(self.yolo_durum_lbl)
+
+        # ── PID AYARLARI ──
+        gb_pid = QGroupBox("◆ PID SERVO KONTROL")
+        gb_pid.setStyleSheet("QGroupBox{color:#FFAA00;font-weight:bold;font-size:10px;}")
+        pid_yer = QGridLayout(gb_pid)
+        pid_yer.setSpacing(3)
+
+        # Kp slider
+        pid_yer.addWidget(QLabel("Kp"), 0, 0)
+        self.pid_kp_slider = QSlider(Qt.Orientation.Horizontal)
+        self.pid_kp_slider.setRange(1, 200)
+        self.pid_kp_slider.setValue(int(PID_KP * 100))
+        self.pid_kp_lbl = QLabel(f"{PID_KP:.2f}")
+        self.pid_kp_lbl.setFixedWidth(35)
+        self.pid_kp_slider.valueChanged.connect(self._pid_kp_degisti)
+        pid_yer.addWidget(self.pid_kp_slider, 0, 1)
+        pid_yer.addWidget(self.pid_kp_lbl, 0, 2)
+
+        # Ki slider
+        pid_yer.addWidget(QLabel("Ki"), 1, 0)
+        self.pid_ki_slider = QSlider(Qt.Orientation.Horizontal)
+        self.pid_ki_slider.setRange(0, 100)
+        self.pid_ki_slider.setValue(int(PID_KI * 1000))
+        self.pid_ki_lbl = QLabel(f"{PID_KI:.3f}")
+        self.pid_ki_lbl.setFixedWidth(35)
+        self.pid_ki_slider.valueChanged.connect(self._pid_ki_degisti)
+        pid_yer.addWidget(self.pid_ki_slider, 1, 1)
+        pid_yer.addWidget(self.pid_ki_lbl, 1, 2)
+
+        # Kd slider
+        pid_yer.addWidget(QLabel("Kd"), 2, 0)
+        self.pid_kd_slider = QSlider(Qt.Orientation.Horizontal)
+        self.pid_kd_slider.setRange(0, 100)
+        self.pid_kd_slider.setValue(int(PID_KD * 100))
+        self.pid_kd_lbl = QLabel(f"{PID_KD:.2f}")
+        self.pid_kd_lbl.setFixedWidth(35)
+        self.pid_kd_slider.valueChanged.connect(self._pid_kd_degisti)
+        pid_yer.addWidget(self.pid_kd_slider, 2, 1)
+        pid_yer.addWidget(self.pid_kd_lbl, 2, 2)
+
+        sag.addWidget(gb_pid)
+
+        # ── ATEŞ DOĞRULAMA DURUMU ──
+        self.ates_durum_lbl = QLabel("🎯 ATEŞ: HAZIR DEĞİL")
+        self.ates_durum_lbl.setStyleSheet(
+            "color: #FF6666; font-weight: bold; font-size: 12px; "
+            "padding: 4px; border: 1px solid rgba(255,0,0,0.3); border-radius: 3px;")
+        sag.addWidget(self.ates_durum_lbl)
+
+        # ── SERVO SINIR BİLGİSİ ──
+        servo_info = QLabel(
+            f"Servo: Pan {SERVO_PAN_MIN:.0f}°-{SERVO_PAN_MAX:.0f}° | "
+            f"Tilt {SERVO_TILT_MIN:.0f}°-{SERVO_TILT_MAX:.0f}°")
+        servo_info.setStyleSheet("color: #888; font-size: 9px;")
+        sag.addWidget(servo_info)
 
         # Ekran göürntüsü
         btn_ss = QPushButton("📸 EKRAN GÖRÜNTÜSÜ (F5)")
@@ -1189,6 +2488,15 @@ class AnaEkran(QMainWindow):
         self.baud_rate_spinbox.valueChanged.connect(self._baud_rate_changed)
         baud_rate_layout.addWidget(self.baud_rate_spinbox)
         vbox_serial.addLayout(baud_rate_layout)
+
+        # Seri haberleşme modu
+        seri_mod_yer = QHBoxLayout()
+        seri_mod_yer.addWidget(QLabel("Mod:"))
+        self.seri_mod_combo = QComboBox()
+        self.seri_mod_combo.addItems([m.value for m in SeriModu])
+        self.seri_mod_combo.currentIndexChanged.connect(self._seri_modu_degisti)
+        seri_mod_yer.addWidget(self.seri_mod_combo)
+        vbox_serial.addLayout(seri_mod_yer)
 
         # Connect/Disconnect Buttons
         serial_btn_layout = QHBoxLayout()
@@ -1237,102 +2545,280 @@ class AnaEkran(QMainWindow):
 
     # ── Stil ──
     def _stil_uygula(self):
+        """Modern BORAN C2 military-style tasarımı uyguła."""
         self.setStyleSheet("""
+            /* ─── RENKLER ─── */
             QMainWindow, QWidget {
-                background-color: #050505; color: #00FFFF;
+                background-color: #020508;
+                color: #a0d8e8;
             }
+
+            /* ─── YAZITIPLER ─── */
             QLabel {
-                color: #00FFFF;
-                font-family: Consolas, 'Courier New', monospace;
-                font-size: 11px;
+                color: #a0d8e8;
+                font-family: 'Share Tech Mono', Consolas, monospace;
+                font-size: 10px;
             }
+
             QLabel#bolumBaslik {
-                font-size: 10px; font-weight: bold;
-                padding: 2px 0; border-bottom: 1px solid rgba(0,255,255,0.2);
+                font-size: 9px;
+                font-weight: bold;
+                letter-spacing: 3px;
+                color: #3a6070;
+                padding: 2px 0;
+                border-bottom: 1px solid rgba(0, 150, 180, 0.3);
+                text-transform: uppercase;
             }
+
             QLabel#gosterge {
-                font-size: 16px; font-weight: bold; letter-spacing: 2px;
+                font-size: 16px;
+                font-weight: bold;
+                letter-spacing: 2px;
+                color: #00d4ff;
+                text-shadow: 0 0 8px #00d4ff66;
             }
+
+            /* ─── SLIDER ─── */
             QSlider::groove:horizontal {
-                height: 5px; background: #0a1a1a;
-                border: 1px solid rgba(0,255,255,0.2); border-radius: 2px;
+                height: 4px;
+                background: #0d3040;
+                border: 1px solid rgba(0, 212, 255, 0.2);
+                border-radius: 2px;
             }
+
             QSlider::handle:horizontal {
-                background: #00FFFF; width: 14px; height: 14px;
-                margin: -5px 0; border-radius: 7px; border: 2px solid #005555;
+                background: #00d4ff;
+                width: 12px;
+                height: 12px;
+                margin: -4px 0;
+                border-radius: 6px;
+                border: 2px solid #005a7a;
+                box-shadow: 0 0 8px #00d4ff66;
             }
+
             QSlider::sub-page:horizontal {
-                background: rgba(0,255,255,0.15); border-radius: 2px;
+                background: rgba(0, 212, 255, 0.2);
+                border-radius: 2px;
             }
+
+            /* ─── BUTONLAR ─── */
             QPushButton#kontrolBtn {
-                background-color: #0a1a1a; color: #00FFFF;
-                border: 1px solid rgba(0,255,255,0.3); border-radius: 3px;
-                padding: 5px 10px; font-family: Consolas; font-size: 10px;
+                background-color: #061218;
+                color: #00d4ff;
+                border: 1px solid #0a7a9a;
+                border-radius: 3px;
+                padding: 6px 10px;
+                font-family: 'Share Tech Mono', monospace;
+                font-size: 9px;
                 font-weight: bold;
+                letter-spacing: 1px;
+                text-transform: uppercase;
             }
+
             QPushButton#kontrolBtn:hover {
-                background-color: #0d2a2a; border-color: rgba(0,255,255,0.6);
+                background-color: #0a2a3a;
+                border-color: #00d4ff;
+                box-shadow: 0 0 8px rgba(0, 212, 255, 0.4);
             }
+
             QPushButton#kontrolBtn:pressed {
-                background-color: #00FFFF; color: #050505;
+                background-color: #00d4ff;
+                color: #020508;
+                box-shadow: inset 0 0 8px rgba(0, 212, 255, 0.2);
             }
+
+            /* ─── ATEŞ BUTONU ─── */
             QPushButton#atesBtn {
-                background-color: #1a0505; color: #FF0000;
-                border: 2px solid rgba(255,0,0,0.5); border-radius: 5px;
-                padding: 8px 14px; font-family: Consolas; font-size: 12px;
-                font-weight: bold;
+                background-color: #1a0505;
+                color: #ff2244;
+                border: 2px solid #ff2244;
+                border-radius: 3px;
+                padding: 10px 14px;
+                font-family: 'Orbitron', monospace;
+                font-size: 13px;
+                font-weight: 900;
+                letter-spacing: 4px;
+                text-transform: uppercase;
+                box-shadow: 0 0 10px rgba(255, 34, 68, 0.3);
             }
+
             QPushButton#atesBtn:hover {
-                background-color: #2a0a0a; border-color: rgba(255,0,0,0.8);
+                background-color: #2a0a0a;
+                border-color: #ff2244;
+                box-shadow: 0 0 15px rgba(255, 34, 68, 0.6);
             }
+
             QPushButton#atesBtn:pressed {
-                background-color: #FF0000; color: #050505;
+                background-color: #ff2244;
+                color: #020508;
+                box-shadow: inset 0 0 10px rgba(255, 34, 68, 0.5);
             }
+
+            QPushButton#atesBtn:disabled {
+                background-color: #0a0a0a;
+                color: #3a6070;
+                border-color: #0d3040;
+                box-shadow: none;
+            }
+
+            /* ─── CHECKBOX ─── */
             QCheckBox {
-                color: #00FFFF; font-family: Consolas; font-size: 10px;
+                color: #00d4ff;
+                font-family: 'Share Tech Mono', monospace;
+                font-size: 9px;
+                spacing: 5px;
             }
-            QCheckBox::indicator { width: 14px; height: 14px; }
-            QCheckBox::indicator:unchecked {
-                border: 1px solid #00FFFF; background: #050505;
+
+            QCheckBox::indicator {
+                width: 14px;
+                height: 14px;
+                border: 1px solid #0a7a9a;
+                border-radius: 2px;
+                background-color: #020508;
             }
+
+            QCheckBox::indicator:hover {
+                background-color: #0a1a1a;
+                border: 1px solid #00d4ff;
+            }
+
             QCheckBox::indicator:checked {
-                border: 1px solid #00FFFF; background: #00FFFF;
+                background-color: #00d4ff;
+                border: 1px solid #00d4ff;
+                image: url(none);
             }
+
+            /* ─── COMBOBOX ─── */
             QComboBox {
-                background-color: #0a1a1a; color: #00FFFF;
-                border: 1px solid rgba(0,255,255,0.3); border-radius: 3px;
-                padding: 3px 8px; font-family: Consolas; font-size: 10px;
+                background-color: #061218;
+                color: #00d4ff;
+                border: 1px solid #0a7a9a;
+                border-radius: 3px;
+                padding: 4px 8px;
+                font-family: 'Share Tech Mono', monospace;
+                font-size: 9px;
             }
+
             QComboBox::drop-down {
-                border: none; width: 20px;
+                border: none;
+                width: 20px;
+                background-color: transparent;
             }
+
             QComboBox QAbstractItemView {
-                background-color: #0a1a1a; color: #00FFFF;
-                selection-background-color: #005555;
+                background-color: #061218;
+                color: #00d4ff;
+                border: 1px solid #0a7a9a;
+                selection-background-color: #0a2a3a;
+                selection-color: #00d4ff;
             }
+
+            /* ─── GROUPBOX ─── */
             QGroupBox {
-                border: 1px solid rgba(0,255,255,0.2); border-radius: 4px;
-                margin-top: 10px; padding-top: 14px;
+                border: 1px solid #0d3040;
+                border-radius: 4px;
+                margin-top: 10px;
+                padding-top: 12px;
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-bottom: 8px;
+                color: #00d4ff;
+                font-weight: bold;
+                font-size: 9px;
             }
+
             QGroupBox::title {
-                subcontrol-origin: margin; left: 8px; padding: 0 4px;
+                subcontrol-origin: margin;
+                left: 8px;
+                padding: 0 4px;
+                color: #00d4ff;
             }
+
+            /* ─── DOCK WIDGET ─── */
             QDockWidget {
-                color: #00FFFF; font-family: Consolas; font-weight: bold;
+                color: #00d4ff;
+                font-family: 'Share Tech Mono', monospace;
+                font-weight: bold;
+                background-color: #020508;
+                border: 1px solid #0a7a9a;
             }
+
             QDockWidget::title {
-                background: #0a1a1a; padding: 4px;
-                border: 1px solid rgba(0,255,255,0.2);
+                background-color: #061218;
+                padding: 4px;
+                border-bottom: 1px solid #0a7a9a;
             }
-            QScrollArea { border: none; }
+
+            /* ─── SCROLL AREA ─── */
+            QScrollArea {
+                border: none;
+                background-color: #020508;
+            }
+
+            QScrollBar:vertical {
+                background-color: #020508;
+                width: 10px;
+                border: none;
+            }
+
+            QScrollBar::handle:vertical {
+                background-color: #0a7a9a;
+                border-radius: 5px;
+                min-height: 20px;
+            }
+
+            QScrollBar::handle:vertical:hover {
+                background-color: #00d4ff;
+                box-shadow: 0 0 6px rgba(0, 212, 255, 0.4);
+            }
+
+            QScrollBar:horizontal {
+                background-color: #020508;
+                height: 10px;
+                border: none;
+            }
+
+            QScrollBar::handle:horizontal {
+                background-color: #0a7a9a;
+                border-radius: 5px;
+                min-width: 20px;
+            }
+
+            /* ─── SPINBOX ─── */
             QSpinBox {
-                background-color: #0a1a1a; color: #00FFFF;
-                border: 1px solid rgba(0,255,255,0.3);
-                font-family: Consolas;
+                background-color: #061218;
+                color: #00d4ff;
+                border: 1px solid #0a7a9a;
+                border-radius: 3px;
+                padding: 3px;
+                font-family: 'Share Tech Mono', monospace;
+            }
+
+            QSpinBox::up-button, QSpinBox::down-button {
+                background-color: #0a1a1a;
+                border: 1px solid #0a7a9a;
+            }
+
+            /* ─── FRAME (PANEL) ─── */
+            QFrame {
+                background-color: #020508;
+                border: none;
+            }
+
+            QFrame#panelFrame {
+                background-color: #061218;
+                border: 1px solid #0d3040;
+                border-radius: 4px;
             }
         """)
 
     # ══════════════════ OLAYLAR ══════════════════
+
+    def _aynala_degisti(self, v):
+        """Aynalama değiştiğinde hem ana değişkeni hem worker'ı güncelle."""
+        self.aynala = (v == Qt.CheckState.Checked.value)
+        if self.kamera_worker is not None:
+            self.kamera_worker.aynala = self.aynala
 
     def _gov_degisti(self, v):
         self.gov = float(v)
@@ -1344,13 +2830,18 @@ class AnaEkran(QMainWindow):
         # Hedef listesini al
         hedefler = self.takip.hedefler if self.kamera_modu else self.simulasyon.hedefler
         
-        # Vurulmamış tehditleri filtrele
-        adaylar = [h for h in hedefler if h.tehdit and not h.vuruldu]
+        # GÖV içindeki vurulmamış tehditleri filtrele
+        adaylar = [
+            h for h in hedefler
+            if h.tehdit and not h.vuruldu
+            and abs(h.aci - self.azimut) <= self.gov / 2
+        ]
         
         if adaylar:
-            en_uzak = max(adaylar, key=lambda h: h.mesafe_tahmini)
-            en_uzak.vuruldu = True
-            en_uzak.yok_olma_sayaci = 45  # Animasyon süresi
+            # EN YAKIN tehdidi vur (öncelikli tehdit — en yakın, en tehlikeli)
+            en_yakin = min(adaylar, key=lambda h: h.mesafe_tahmini)
+            en_yakin.vuruldu = True
+            en_yakin.yok_olma_sayaci = 45  # Animasyon süresi
             self.durum.imha_sayisi += 1
 
         # Seri port açıksa "ateş" komutu gönder
@@ -1377,6 +2868,45 @@ class AnaEkran(QMainWindow):
     def _kamera_secildi(self, idx):
         self._kamera_idx = idx
         self._kamera_ac(idx)
+
+    def _algilama_modu_degisti(self, idx):
+        """Algılama modunu değiştir (HSV / YOLO / Hibrit)."""
+        modlar = list(AlgilamaModu)
+        if idx < len(modlar):
+            self.algilama_modu = modlar[idx]
+            self.algilayici.mod = self.algilama_modu
+            print(f"[MOD] Algılama modu: {self.algilama_modu.value}")
+
+    def _yolo_guven_degisti(self, v):
+        """YOLO güven eşiğini güncelle."""
+        self.yolo_guven_lbl.setText(f"{v}%")
+        if self.yolo_algilayici:
+            self.yolo_algilayici.guven_esik = v / 100.0
+
+    def _seri_modu_degisti(self, idx):
+        """Seri haberleşme modunu değiştir (Açı / Delta)."""
+        modlar = list(SeriModu)
+        if idx < len(modlar):
+            self.seri_modu = modlar[idx]
+            print(f"[SERİ] Haberleşme modu: {self.seri_modu.value}")
+
+    def _pid_kp_degisti(self, v):
+        kp = v / 100.0
+        self.pid_kp_lbl.setText(f"{kp:.2f}")
+        self.pid_pan.kp = kp
+        self.pid_tilt.kp = kp
+
+    def _pid_ki_degisti(self, v):
+        ki = v / 1000.0
+        self.pid_ki_lbl.setText(f"{ki:.3f}")
+        self.pid_pan.ki = ki
+        self.pid_tilt.ki = ki
+
+    def _pid_kd_degisti(self, v):
+        kd = v / 100.0
+        self.pid_kd_lbl.setText(f"{kd:.2f}")
+        self.pid_pan.kd = kd
+        self.pid_tilt.kd = kd
 
     def _hsv_toggle(self):
         self.hsv_dock.setVisible(not self.hsv_dock.isVisible())
@@ -1441,14 +2971,14 @@ class AnaEkran(QMainWindow):
         self._son_zaman = simdi
         self._kare_sayaci += 1
         
-        # FPS hesapla
+        # FPS hesapla (deque: eski kayıtları temizle)
         self._fps_kareler.append(simdi)
-        self._fps_kareler = [t for t in self._fps_kareler if simdi - t < 1.0]
+        while self._fps_kareler and simdi - self._fps_kareler[0] > 1.0:
+            self._fps_kareler.popleft()
         fps = len(self._fps_kareler)
         
         hedefler: List[Hedef] = []
         if self.kamera_modu:
-            # Hedefler zaten _on_yeni_kare içinde self.takip üzerinden güncelleniyor
             hedefler = self.takip.hedefler
         else:
             self.simulasyon.guncelle(dt)
@@ -1459,41 +2989,178 @@ class AnaEkran(QMainWindow):
             if h.vuruldu and h.yok_olma_sayaci > 0:
                 h.yok_olma_sayaci -= 1
                 
-        # Servo açı hesapla (en uzaktaki tehdide yönel)
-        furthest_threat_target = None
+        # ── Hedef Seçimi: Öncelik puanına göre (en yüksek puan = en tehlikeli) ──
+        oncelikli_hedef = None
         if hedefler:
-            eligible_threats = [
+            uygun_tehditler = [
                 t for t in hedefler
-                if t.tehdit and not t.vuruldu and abs(t.aci - self.azimut) <= self.gov / 2]
-            if eligible_threats:
-                furthest_threat_target = max(eligible_threats, key=lambda t: t.mesafe_tahmini)
-                
-        if furthest_threat_target:
-            target_pan_angle = furthest_threat_target.aci
-            target_tilt_angle = furthest_threat_target.yukselti_aci
-            self.durum.servo_pan = target_pan_angle
-            self.durum.servo_tilt = target_tilt_angle
-            if self.serial_port and self.serial_port.is_open:
-                try:
-                    command = f"p-{target_tilt_angle:.1f}, y-{target_pan_angle:.1f}\n"
-                    self.serial_port.write(command.encode('utf-8'))
-                except serial.SerialException:
-                    self._disconnect_serial()
+                if t.tehdit and not t.vuruldu
+                and abs(t.aci - self.azimut) <= self.gov / 2
+            ]
+            if uygun_tehditler:
+                # Öncelik puanına göre seç (yüksek = daha tehlikeli)
+                oncelikli_hedef = max(uygun_tehditler,
+                                      key=lambda t: t.oncelik_puani)
+
+        # ── PID ile hedef değiştiğinde sıfırla ──
+        kilitli_id = oncelikli_hedef.id if oncelikli_hedef else None
+        if kilitli_id != self._onceki_kilitli_id:
+            self.pid_pan.sifirla()
+            self.pid_tilt.sifirla()
+            self._merkez_giris_zamani = None
+            self._ates_hazir = False
+            self._onceki_kilitli_id = kilitli_id
+
+        # ── Delta hata hesapla + Frame Boundary Check ──
+        delta_x, delta_y = 0.0, 0.0
+        pid_out_x, pid_out_y = 0.0, 0.0
+        frame_edge_risk = 0.0
+
+        if oncelikli_hedef and self.kamera_modu:
+            frame_w = self.goruntu._kare.width() if self.goruntu._kare else 1280
+            frame_h = self.goruntu._kare.height() if self.goruntu._kare else 720
+            delta_x = oncelikli_hedef.x - frame_w / 2.0
+            delta_y = oncelikli_hedef.y - frame_h / 2.0
+            oncelikli_hedef.delta_x = delta_x
+            oncelikli_hedef.delta_y = delta_y
+
+            # ── Frame Edge Risk Detection (Hızlı Nesneler) ──
+            # Eğer nesne frame kenarına yaklaşıyorsa risk arttır
+            edge_threshold = frame_w * 0.15  # %15 kenar bölgesi
+            if abs(delta_x) > edge_threshold or abs(delta_y) > frame_h * 0.15:
+                # Kenardan çıkması riski var, hız vektörünü kontrol et
+                h_norm = math.hypot(oncelikli_hedef.hiz_x, oncelikli_hedef.hiz_y)
+                if h_norm > 60:  # Hızlı hareket
+                    frame_edge_risk = min(1.0, (abs(delta_x) / edge_threshold) ** 1.5)
+
+            # ── PID Kontrolcü çıkışı (kilitleme stabilitesi göz önüne alınarak) ──
+            lock_strength = self.takip._lock_ozellikleri.get(oncelikli_hedef.id, 0.0)
+            pid_out_x = self.pid_pan.hesapla(delta_x)
+            pid_out_y = self.pid_tilt.hesapla(delta_y)
+            
+            # Kilitleme istikrarını artmışsa, PID integral'i biraz sınırla (oscillation azaltması)
+            if lock_strength > 0.6:
+                # Strong lock: integral windup'ı azalt
+                self.pid_pan._integral *= 0.95
+                self.pid_tilt._integral *= 0.95
+
+        # ── Servo açı hesapla ──
+        if oncelikli_hedef:
+            # Hızlı hareket tahmini varsa, onu da göz önüne al
+            if oncelikli_hedef.tahmin_aci != 0 and math.hypot(oncelikli_hedef.hiz_x, oncelikli_hedef.hiz_y) > 80:
+                # Hızlı hareket: tahmin açısını biraz kullan (prediction-informed tracking)
+                target_pan = oncelikli_hedef.aci * 0.8 + oncelikli_hedef.tahmin_aci * 0.2
+                target_tilt = oncelikli_hedef.yukselti_aci * 0.8 + oncelikli_hedef.tahmin_yuk * 0.2
+            else:
+                target_pan = oncelikli_hedef.aci
+                target_tilt = oncelikli_hedef.yukselti_aci
         else:
-            self.durum.servo_pan = self.azimut
-            self.durum.servo_tilt = 0.0
-            if self.serial_port and self.serial_port.is_open:
+            target_pan = self.azimut
+            target_tilt = 0.0
+
+        # ── Servo Smooth Motion: Lock Strength + Frame Edge Risk Göz Önüne Alan ──
+        # Sınırları soft interpolation ile yaklaş (önce hard limit, sonra lerp)
+        target_pan_clamped = max(SERVO_PAN_MIN, min(SERVO_PAN_MAX, target_pan))
+        target_tilt_clamped = max(SERVO_TILT_MIN, min(SERVO_TILT_MAX, target_tilt))
+        
+        # Mevcut servo pozisyonundan hedef pozisyona smooth geçiş
+        # Dinamik smooth ratio: kilitleme güçlü + frame edge riski varsa, daha agresif olsun
+        if oncelikli_hedef:
+            lock_strength = self.takip._lock_ozellikleri.get(oncelikli_hedef.id, 0.0)
+            # Base ratio: 0.15 (normal), Strong lock: 0.28, Frame edge risk: 0.35
+            dynamic_smooth = SERVO_SMOOTH_RATIO
+            if lock_strength > 0.7:
+                dynamic_smooth += 0.13  # Kilitli: daha agresif →  0.28
+            if frame_edge_risk > 0.5:
+                dynamic_smooth += 0.20  # Kenar riski: en agresif → 0.35
+            dynamic_smooth = min(0.4, dynamic_smooth)  # Safety cap: maksimum 0.4
+        else:
+            dynamic_smooth = SERVO_SMOOTH_RATIO
+        
+        smooth_pan = self.durum.servo_pan + (target_pan_clamped - self.durum.servo_pan) * dynamic_smooth
+        smooth_tilt = self.durum.servo_tilt + (target_tilt_clamped - self.durum.servo_tilt) * dynamic_smooth
+        
+        self.durum.servo_pan = smooth_pan
+        self.durum.servo_tilt = smooth_tilt
+
+        # ── Ateş Doğrulama Sistemi (Adaptif Bekleme Süresi) ──
+        if oncelikli_hedef and self.kamera_modu:
+            lock_strength = self.takip._lock_ozellikleri.get(oncelikli_hedef.id, 0.0)
+            # Kilitleme güçlü ise, daha kısa bekleme süresi
+            adaptive_bekleme = ATES_BEKLEME_SURESI * (1.0 - lock_strength * 0.4)  # 0.3s → min 0.18s (strong lock)
+            
+            merkezde = (abs(delta_x) <= ATES_OLU_BOLGE and
+                        abs(delta_y) <= ATES_OLU_BOLGE)
+            if merkezde:
+                if self._merkez_giris_zamani is None:
+                    self._merkez_giris_zamani = simdi
+                bekleme = simdi - self._merkez_giris_zamani
+                if bekleme >= adaptive_bekleme:
+                    self._ates_hazir = True
+                    oncelikli_hedef.merkez_suresi = bekleme
+                else:
+                    self._ates_hazir = False
+                    oncelikli_hedef.merkez_suresi = bekleme
+            else:
+                self._merkez_giris_zamani = None
+                self._ates_hazir = False
+                oncelikli_hedef.merkez_suresi = 0.0
+        else:
+            self._ates_hazir = False
+
+        # Ateş durumu UI güncelle
+        if self._ates_hazir:
+            self.ates_durum_lbl.setText("🎯 ATEŞ: HAZIR ✓✓✓")
+            self.ates_durum_lbl.setStyleSheet(
+                "color: #00FF66; font-weight: bold; font-size: 12px; "
+                "padding: 4px; border: 2px solid rgba(0,255,0,0.6); "
+                "border-radius: 3px; background: rgba(0,255,0,0.1);")
+        elif oncelikli_hedef:
+            self.ates_durum_lbl.setText("🎯 ATEŞ: HEDEFLENİYOR...")
+            self.ates_durum_lbl.setStyleSheet(
+                "color: #FFAA00; font-weight: bold; font-size: 12px; "
+                "padding: 4px; border: 1px solid rgba(255,170,0,0.4); "
+                "border-radius: 3px;")
+        else:
+            self.ates_durum_lbl.setText("🎯 ATEŞ: HEDEF YOK")
+            self.ates_durum_lbl.setStyleSheet(
+                "color: #FF6666; font-weight: bold; font-size: 12px; "
+                "padding: 4px; border: 1px solid rgba(255,0,0,0.3); "
+                "border-radius: 3px;")
+
+        # ── Seri port gönderimi (PID çıkışı ile) ──
+        if self.serial_port and self.serial_port.is_open:
+            if simdi - self._son_seri_gonderim >= self._SERI_MIN_ARALIK:
                 try:
-                    command = f"p-{self.durum.servo_tilt:.1f}, y-{self.durum.servo_pan:.1f}\n"
+                    if self.seri_modu == SeriModu.DELTA:
+                        # PID çıkışını delta olarak gönder (daha akıcı hareket)
+                        command = f"dx-{pid_out_x:.0f}, dy-{pid_out_y:.0f}\n"
+                    else:
+                        command = f"p-{target_tilt:.1f}, y-{target_pan:.1f}\n"
                     self.serial_port.write(command.encode('utf-8'))
+                    self._son_seri_gonderim = simdi
                 except serial.SerialException:
                     self._disconnect_serial()
-                    
-        # Widget güncelle
+
+        # ── Performans Log ──
+        self.perf_log.kaydet(
+            fps=fps,
+            hedef_sayisi=len(hedefler),
+            tehdit_sayisi=sum(1 for h in hedefler if h.tehdit),
+            kilitli_id=kilitli_id,
+            delta_x=delta_x, delta_y=delta_y,
+            servo_pan=target_pan, servo_tilt=target_tilt,
+            algilama_modu=self.algilama_modu.value,
+            ates_hazir=self._ates_hazir,
+            oncelik_puani=oncelikli_hedef.oncelik_puani if oncelikli_hedef else 0.0,
+        )
+
+        # ── Widget güncelle ──
         self.goruntu.azimut     = self.durum.servo_pan
         self.goruntu.gov        = self.gov
         self.goruntu.kamera_modu = self.kamera_modu
         self.goruntu._fps_gercek = fps
+        self.goruntu._ates_hazir = self._ates_hazir
         self.goruntu.hedefleri_ayarla(hedefler)
         
         self.radar.azimut = self.durum.servo_pan
@@ -1503,6 +3170,7 @@ class AnaEkran(QMainWindow):
         self.durum.azimut     = self.azimut
         self.durum.gov        = self.gov
         self.durum.kamera_modu = self.kamera_modu
+        self.durum._ates_hazir = self._ates_hazir
         self.durum.hedefleri_ayarla(hedefler)
         
         self.goruntu.update()
@@ -1510,6 +3178,9 @@ class AnaEkran(QMainWindow):
         self.durum.update()
 
     def closeEvent(self, event):
+        # Performans logunu kapat
+        if hasattr(self, 'perf_log'):
+            self.perf_log.kapat()
         if self.kamera_worker is not None:
             self.kamera_worker.stop()
         super().closeEvent(event)
