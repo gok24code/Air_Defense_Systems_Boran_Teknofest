@@ -214,6 +214,11 @@ class Hedef:
     tahmin_aci: float = 0.0      # Velocity-based azimut tahmini (hızlı hedeflerde frame çıkış prevent)
     tahmin_yuk: float = 0.0      # Velocity-based elevation tahmini
     oncelik_puani: float = 0.0   # Hedef öncelik skoru (yüksek = daha tehlikeli)
+    kilit_tipi: str = ""         # "HASSAS (BALON)", "GOVDE", "YEDEK"
+    onleme_x: float = 0.0        # Önleme hedef noktası X
+    onleme_y: float = 0.0        # Önleme hedef noktası Y
+    onleme_aci: float = 0.0      # Önleme azimut
+    onleme_yuk: float = 0.0      # Önleme yükselti
     merkez_suresi: float = 0.0   # Merkezde kalma süresi (ateş doğrulama için)
 
 
@@ -390,7 +395,7 @@ class KalibrasyonVeri:
 
 class KirmiziAlgilayici:
     """
-    Senin orijinal OpenCV HSV renk uzayında kırmızı nesne algılama sınıfın.
+    orijinal OpenCV HSV renk uzayında kırmızı nesne algılama sınıfı.
     EKLEME: Geometrik şekil ve uçak modeli analizi eklendi.
     """
 
@@ -567,100 +572,69 @@ class RenkDogrulayici:
 
 # ═══════════════════ YOLO ALGILAYICI ═══════════════════════════════════
 
-class YoloAlgilayici:
-    """
-    YOLOv8 tabanlı nesne algılayıcı.
-    Model dosyası (best.pt) bulunamazsa veya ultralytics yüklü değilse
-    zarif biçimde devre dışı kalır.
-    """
-
-    def __init__(self, model_yolu: str = "best.pt", guven_esik: float = 0.5):
-        self.model = None
+class CokluYoloManager:
+    """Ağırlık klasöründeki tüm modelleri yükler ve optimize eder."""
+    def __init__(self, model_klasoru="weights", guven_esik=0.45):
         self.guven_esik = guven_esik
-        self.sinif_isimleri: dict = {}
-        self._yukle(model_yolu)
+        self.modeller = []
+        self.model_yolu = Path(os.path.dirname(__file__)) / model_klasoru
+        if not self.model_yolu.exists(): self.model_yolu.mkdir(parents=True, exist_ok=True)
+        self._yukle()
 
-    def _yukle(self, yol: str):
-        if not YOLO_MEVCUT:
-            print("[UYARI] ultralytics yüklü değil — YOLO devre dışı")
-            return
-        yol_p = Path(yol)
-        if not yol_p.exists():
-            print(f"[UYARI] YOLO model bulunamadı: {yol} — YOLO devre dışı")
-            return
-        try:
-            import torch
-            cihaz = "cuda:0" if torch.cuda.is_available() else "cpu"
-            self.model = YOLO(str(yol_p))
-            self.model.to(cihaz)
-            # ── Model Optimizasyonu ──
-            # fuse() — Conv+BN katmanlarını birleştirerek %10-20 hız kazancı
-            self.model.fuse()
-            # FP16 (half precision) — NVIDIA GPU’da ~2x hızlanma
-            self._fp16 = (cihaz != "cpu")
-            self.sinif_isimleri = self.model.names or {}
-            print(f"[YOLO] Model yüklendi: {yol} | Cihaz: {cihaz} | "
-                  f"FP16: {self._fp16} | Sınıflar: {list(self.sinif_isimleri.values())}")
-        except Exception as e:
-            print(f"[HATA] YOLO model yüklenemedi: {e}")
-            self.model = None
-            self._fp16 = False
+    def _yukle(self):
+        if not YOLO_MEVCUT: return
+        import torch
+        cihaz = "cuda:0" if torch.cuda.is_available() else "cpu"
+        for pt in self.model_yolu.glob("*.pt"):
+            try:
+                m = YOLO(str(pt))
+                m.to(cihaz)
+                m.fuse() # Hızlandırma
+                self.modeller.append({"model": m, "ad": pt.stem, "fp16": (cihaz != "cpu")})
+                print(f"[YOLO+] Aktif: {pt.name}")
+            except Exception as e: print(f"[HATA] {pt.name}: {e}")
 
     @property
     def hazir(self) -> bool:
-        return self.model is not None
+        return len(self.modeller) > 0
 
     def algila(self, kare: np.ndarray) -> List[Tuple]:
-        """
-        YOLO ile nesne algılama.
-        Döndürür: [(bx, by, bw, bh, alan, sinif_adi, guven), ...]
-        """
-        if not self.hazir:
-            return []
-        try:
-            sonuclar = self.model.predict(
-                kare, conf=self.guven_esik, verbose=False,
-                stream=False, half=getattr(self, '_fp16', False),
-                imgsz=640,  # Optimize edilmiş giriş boyutu
-            )
-            tespitler: List[Tuple] = []
-            for r in sonuclar:
-                if r.boxes is None:
-                    continue
-                for kutu in r.boxes:
-                    coords = kutu.xyxy[0].cpu().numpy().astype(int)
-                    x1, y1, x2, y2 = coords
-                    bw = x2 - x1
-                    bh = y2 - y1
-                    if bw < 5 or bh < 5:
-                        continue
-                    cls_id = int(kutu.cls[0])
-                    sinif_adi = self.sinif_isimleri.get(cls_id, f"sinif_{cls_id}")
-                    guven = float(kutu.conf[0])
-                    alan = float(bw * bh)
-                    tespitler.append((x1, y1, bw, bh, alan, sinif_adi, guven))
-            return tespitler
-        except Exception as e:
-            print(f"[YOLO HATA] Algılama hatası: {e}")
-            return []
+        if not self.hazir: return []
+        tespitler = []
+        for m_obj in self.modeller:
+            res = m_obj["model"].predict(kare, conf=self.guven_esik, verbose=False, half=m_obj["fp16"], imgsz=640)
+            for r in res:
+                if r.boxes:
+                    for b in r.boxes:
+                        x1, y1, x2, y2 = b.xyxy[0].cpu().numpy().astype(int)
+                        cls_id = int(b.cls[0])
+                        sinif = m_obj["model"].names.get(cls_id, "obj")
+                        tespitler.append((x1, y1, x2-x1, y2-y1, float(b.conf[0]), sinif, m_obj["ad"]))
+        return self._fusion_nms(tespitler)
 
+    def _fusion_nms(self, tespitler, iou_esik=0.5):
+        if not tespitler: return []
+        tespitler = sorted(tespitler, key=lambda x: x[4], reverse=True)
+        secilenler = []
+        while tespitler:
+            en_iyi = tespitler.pop(0)
+            secilenler.append(en_iyi)
+            tespitler = [t for t in tespitler if self._iou(en_iyi, t) < iou_esik]
+        return secilenler
+
+    def _iou(self, a, b):
+        ax1, ay1, aw, ah = a[0], a[1], a[2], a[3]
+        bx1, by1, bw, bh = b[0], b[1], b[2], b[3]
+        inter_x = max(0, min(ax1+aw, bx1+bw) - max(ax1, bx1))
+        inter_y = max(0, min(ay1+ah, by1+bh) - max(ay1, by1))
+        return (inter_x * inter_y) / max(aw*ah + bw*bh - (inter_x * inter_y), 1)
 
 # ═══════════════════ HİBRİT ALGILAYICI ════════════════════════════════
 
 class HibritAlgilayici:
-    """
-    YOLO + HSV hibrit algılama orkestratörü.
-    Üç mod destekler:
-      • SADECE_HSV  — Mevcut HSV kırmızı algılama (YOLO olmadan çalışır)
-      • SADECE_YOLO — Sadece YOLO + renk doğrulama
-      • HIBRIT      — YOLO birincil, HSV yedek (en güçlü mod)
-    
-    Tespit formatı (9-tuple):
-      (bx, by, bw, bh, alan, tip/sinif, guven, renk_sinif, kaynak)
-    """
-
+    """Gövde tespiti sonrası balon araması yapan hiyerarşik yapı."""
     def __init__(self, hsv_ayar: HSVAyarlari,
-                 yolo: Optional[YoloAlgilayici] = None,
+                 yolo: Optional[CokluYoloManager] = None,
                  renk: Optional[RenkDogrulayici] = None,
                  mod: AlgilamaModu = AlgilamaModu.SADECE_HSV):
         self.hsv_algilayici = KirmiziAlgilayici(hsv_ayar)
@@ -668,8 +642,7 @@ class HibritAlgilayici:
         self.renk = renk
         self.mod = mod
         self._hsv_ayar = hsv_ayar
-
-    # ── Debug property proxy'leri (HSV paneli için) ──
+        
     @property
     def debug_aktif(self):
         return self.hsv_algilayici.debug_aktif
@@ -691,78 +664,72 @@ class HibritAlgilayici:
         return self.hsv_algilayici.son_konturlar
 
     def algila(self, kare: np.ndarray, uzak_nesneler: bool = False) -> List[Tuple]:
-        """Ana algılama metodu — moda göre yönlendirir. uzak_nesneler=True: long-range mode."""
         if self.mod == AlgilamaModu.SADECE_HSV:
-            return self._sadece_hsv(kare, uzak_nesneler)
-        elif self.mod == AlgilamaModu.SADECE_YOLO:
-            return self._sadece_yolo(kare)
-        else:
-            return self._hibrit(kare)
-
-    def _sadece_hsv(self, kare: np.ndarray, uzak_nesneler: bool = False) -> List[Tuple]:
-        """Sadece HSV algılama — tüm kırmızı tespitler tehdit."""
-        hsv_sonuc = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
-        return [
-            (bx, by, bw, bh, alan, tip, 1.0, "kirmizi", "hsv")
-            for bx, by, bw, bh, alan, tip in hsv_sonuc
-        ]
-
-    def _sadece_yolo(self, kare: np.ndarray) -> List[Tuple]:
-        """Sadece YOLO algılama — hız gerektiren durumlar için."""
-        if not self.yolo or not self.yolo.hazir:
-            return []
-        # HSV debug paneli açıksa arka planda maske hesapla
-        if self.hsv_algilayici.debug_aktif:
-            self.hsv_algilayici.algila(kare)
-        yolo_sonuc = self.yolo.algila(kare)
-        sonuclar: List[Tuple] = []
-        for bx, by, bw, bh, alan, sinif, guven in yolo_sonuc:
-            renk = self.renk.siniflandir(kare, bx, by, bw, bh) if self.renk else "bilinmiyor"
-            sonuclar.append((bx, by, bw, bh, alan, sinif, guven, renk, "yolo"))
-        return sonuclar
-
-    def _hibrit(self, kare: np.ndarray, uzak_nesneler: bool = False) -> List[Tuple]:
-        """
-        Hibrit mod — en güçlü algılama:
-        1. YOLO ile nesne algıla
-        2. Her YOLO tespitini HSV renk doğrulamasıyla zenginleştir
-        3. YOLO'nun kaçırdığı kırmızı nesneleri HSV ile bul (yedek)
-        uzak_nesneler=True: long-range mode için min_alan azalt
-        """
-        sonuclar: List[Tuple] = []
-
-        # 1. YOLO tespitleri — birincil algılama
+            hsv_sonuc = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
+            return [(bx + bw//2, by + bh//2, bw, bh, alan, tip, 1.0, "kirmizi", "YEDEK") for bx, by, bw, bh, alan, tip in hsv_sonuc]
+        
+        final_tespitler = []
+        yolo_sonuclar = []
         if self.yolo and self.yolo.hazir:
-            yolo_sonuc = self.yolo.algila(kare)
-            for bx, by, bw, bh, alan, sinif, guven in yolo_sonuc:
-                renk = (self.renk.siniflandir(kare, bx, by, bw, bh)
-                        if self.renk else "bilinmiyor")
-                sonuclar.append((bx, by, bw, bh, alan, sinif, guven, renk, "hibrit"))
+            yolo_sonuclar = self.yolo.algila(kare)
+            
+        for (bx, by, bw, bh, conf, sinif, model_ad) in yolo_sonuclar:
+            # 1. Gövde ROI (Bölge) Oluştur
+            y1, y2 = max(0, by), min(kare.shape[0], by+bh)
+            x1, x2 = max(0, bx), min(kare.shape[1], bx+bw)
+            if y2 - y1 < 5 or x2 - x1 < 5:
+                continue
+                
+            roi = kare[y1:y2, x1:x2]
+            
+            # 2. Gövde içinde BALON ara (Daha hassas HSV)
+            balon_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
+            
+            if balon_sonuclar:
+                # En büyük balonu seç
+                balon = max(balon_sonuclar, key=lambda b: b[4])
+                bbx, bby, bbw, bbh, balan, _ = balon
+                # Global merkeze dönüştür
+                target_x = bx + bbx + (bbw // 2)
+                target_y = by + bby + (bbh // 2)
+                kilit_tipi = "HASSAS (BALON)"
+            else:
+                target_x, target_y = bx + (bw // 2), by + (bh // 2)
+                kilit_tipi = "GOVDE"
+                
+            renk_durumu = self.renk.siniflandir(kare, target_x - bw//2, target_y - bh//2, bw, bh) if self.renk else "bilinmiyor"
 
-        # 2. HSV yedek algılama — YOLO ile örtüşmeyen kırmızı nesneler (uzak mod desteği)
-        hsv_sonuc = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
-        for bx, by, bw, bh, alan, tip in hsv_sonuc:
-            ortusme = False
-            for s in sonuclar:
-                iou = self._iou(bx, by, bw, bh, s[0], s[1], s[2], s[3])
-                if iou > 0.3:
-                    ortusme = True
-                    break
-            if not ortusme:
-                sonuclar.append((bx, by, bw, bh, alan, tip, 0.8, "kirmizi", "hsv"))
+            final_tespitler.append({
+                "x": target_x, "y": target_y, "w": bw, "h": bh, "alan": float(bw*bh),
+                "sinif": sinif, "guven": conf, "kaynak": f"{model_ad} + {kilit_tipi}",
+                "renk": renk_durumu, "kilit_tipi": kilit_tipi
+            })
 
-        return sonuclar
-
-    @staticmethod
-    def _iou(x1, y1, w1, h1, x2, y2, w2, h2) -> float:
-        """Intersection over Union hesapla."""
-        xa = max(x1, x2)
-        ya = max(y1, y2)
-        xb = min(x1 + w1, x2 + w2)
-        yb = min(y1 + h1, y2 + h2)
-        kesisim = max(0, xb - xa) * max(0, yb - ya)
-        birlesim = w1 * h1 + w2 * h2 - kesisim
-        return kesisim / max(birlesim, 1)
+        # 3. YEDEK (SADECE_YOLO değilse ve hiçbir şey bulamadıysa tüm karede kırmızı ara)
+        if self.mod != AlgilamaModu.SADECE_YOLO:
+            hsv_yedek = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
+            for (xb, yb, wb, hb, alanb, tipb) in hsv_yedek:
+                # Çakışma kontrolü
+                ortusme = False
+                for ft in final_tespitler:
+                    # Basit mesafe kontrolü
+                    if math.hypot(ft["x"] - (xb + wb//2), ft["y"] - (yb + hb//2)) < (wb + hb)/2:
+                        ortusme = True
+                        break
+                if not ortusme:
+                    final_tespitler.append({
+                        "x": xb + (wb // 2), "y": yb + (hb // 2), "w": wb, "h": hb, "alan": alanb,
+                        "sinif": "BILINMEYEN", "guven": 0.5, "kaynak": "HSV YEDEK",
+                        "renk": "kirmizi", "kilit_tipi": "YEDEK"
+                    })
+                    
+        # Tuple formatına geri dönüştür (Ana sistem ile uyumluluk için):
+        # (bx, by, bw, bh, alan, tip/sinif, guven, renk_sinif, kaynak, kilit_tipi)
+        tuple_sonuclar = []
+        for t in final_tespitler:
+            tuple_sonuclar.append((t["x"] - t["w"]//2, t["y"] - t["h"]//2, t["w"], t["h"], t["alan"], t["sinif"], t["guven"], t["renk"], t["kaynak"], t["kilit_tipi"]))
+        
+        return tuple_sonuclar
 
 
 # ═══════════════════ KALMAN TAKİP FİLTRESİ ═════════════════════════════
@@ -1064,6 +1031,7 @@ class HedefTakipMotoru:
                 hedef.sinif = t[5] if len(t) > 5 else ""
                 hedef.guven = t[6] if len(t) > 6 else 0.0
                 hedef.kaynak = t[8] if len(t) > 8 else "hsv"
+                hedef.kilit_tipi = t[9] if len(t) > 9 else ""
                 hedef.aci = self._px_aci(hedef.x, azimut, gov, gen)
                 hedef.yukselti_aci = self._px_yukselti(hedef.y, yuk)
                 # ── Hızlı Hareket Tahmini (Frame Exit Prevention) ──
@@ -1132,6 +1100,7 @@ class HedefTakipMotoru:
                 renk_sinif=renk,
                 dost=renk in ("mavi", "yesil"),
                 kaynak=t[8] if len(t) > 8 else "hsv",
+                kilit_tipi=t[9] if len(t) > 9 else "",
                 filtered_x=float(cx),
                 filtered_y=float(cy),
             )
@@ -1142,48 +1111,30 @@ class HedefTakipMotoru:
 
     def _oncelik_hesapla(self, gen: int, yuk: int):
         """
-        Her tehdit hedefine öncelik puanı ata.
-        Kriter ağırlıkları:
-          • Mesafe yakınlığı:  %30  (yakın = daha tehlikeli)
-          • Merkez yakınlığı: %25  (nisangaha yakın = öncelikli)
-          • Hız/hareket:      %15  (hızlı hareket = tehlikeli)
-          • Stabilite:        %15  (düşük kayıp = daha güvenilir)
-          • YOLO güven:       %15  (yüksek güven = daha güvenilir)
+        Her tehdit hedefine öncelik puanı ata (Uzak Menzil + Sınıf Önceliği).
         """
-        merkez_x = gen / 2.0
-        merkez_y = yuk / 2.0
-        maks_mesafe = math.hypot(gen, yuk)
-
-        for h in self.hedefler:
-            if not h.tehdit or h.vuruldu:
-                h.oncelik_puani = 0.0
+        for h_obj in self.hedefler:
+            if not h_obj.tehdit or h_obj.vuruldu:
+                h_obj.oncelik_puani = 0.0
                 continue
 
-            # Mesafe puanı (yakın = yüksek puan, normalize 0-1)
-            mesafe_puan = max(0, 1.0 - h.mesafe_tahmini / 500.0)
-
-            # Merkez yakınlığı (nisangaha yakın = yüksek puan)
-            merkez_d = math.hypot(h.x - merkez_x, h.y - merkez_y)
-            merkez_puan = max(0, 1.0 - merkez_d / max(maks_mesafe / 2, 1))
-
-            # Hız puanı (hızlı = yüksek puan — tehlikeli)
-            hiz = math.hypot(h.hiz_x, h.hiz_y)
-            hiz_puan = min(1.0, hiz / 300.0)
-
-            # Stabilite puanı (düşük kayıp = yüksek)
-            stabilite_puan = max(0, 1.0 - h.kayip_kare / self.maks_kayip)
-
-            # YOLO güven puanı
-            guven_puan = h.guven if h.guven > 0 else 0.5
-
-            # Ağırlıklı toplam
-            h.oncelik_puani = (
-                0.30 * mesafe_puan +
-                0.25 * merkez_puan +
-                0.15 * hiz_puan +
-                0.15 * stabilite_puan +
-                0.15 * guven_puan
-            )
+            # 1. MESAFE PUANI (Uzaklık arttıkça puan artar - Yarışma Modu)
+            dist_puan = min(1.0, h_obj.mesafe_tahmini / 600.0) * 100
+            
+            # 2. SINIF PUANI
+            s = h_obj.sinif.lower()
+            cls_puan = 0
+            if "fuz" in s or "missile" in s: cls_puan = 100
+            elif "f16" in s or "jet" in s: cls_puan = 80
+            elif "iha" in s: cls_puan = 60
+            
+            # 3. KİLİT TİPİ (Balon varsa ek puan)
+            lock_puan = 50 if "BALON" in h_obj.kilit_tipi else 0
+            
+            # 4. STABİLİTE
+            stabilite_puan = max(0, 1.0 - h_obj.kayip_kare / self.maks_kayip) * 20
+            
+            h_obj.oncelik_puani = dist_puan + cls_puan + lock_puan + stabilite_puan
 
     @staticmethod
     def _px_aci(px, azimut, gov, gen):
@@ -1422,8 +1373,13 @@ class KameraGorunumu(QWidget):
                 sol, ust, sag, alt = bx - yr, by - yr, bx + yr, by + yr
                 kenar = int(12 * nabiz)
 
-            # Kilitli hedef: altın sarısı çerçeve
-            cizim_renk = COL_AMBER if kilitli else renk
+            # Kilitli hedef: altın sarısı çerçeve (Balon bulunduysa Yeşil)
+            cizim_renk = renk
+            if kilitli:
+                if "BALON" in hedef.kilit_tipi:
+                    cizim_renk = COL_GREEN
+                else:
+                    cizim_renk = COL_AMBER
             p.setPen(QPen(cizim_renk, kalinlik))
             p.setBrush(Qt.BrushStyle.NoBrush)
             for (kx, ky, dx1, dy1, dx2, dy2) in [
@@ -2118,11 +2074,11 @@ class AnaEkran(QMainWindow):
         # Motorlar
         self.hsv_ayar   = HSVAyarlari()
         self.renk_dogrulayici = RenkDogrulayici(self.hsv_ayar)
-        self.yolo_algilayici = YoloAlgilayici(
-            model_yolu=os.path.join(os.path.dirname(__file__), "best (1).pt"),
+        self.yolo_algilayici = CokluYoloManager(
+            model_klasoru="weights",
             guven_esik=0.5,
         )
-        self.algilama_modu = AlgilamaModu.SADECE_HSV
+        self.algilama_modu = AlgilamaModu.HIBRIT
         self.seri_modu = SeriModu.ACI
         self.algilayici = HibritAlgilayici(
             self.hsv_ayar,
@@ -2390,11 +2346,15 @@ class AnaEkran(QMainWindow):
 
         # YOLO durum etiketi
         yolo_hazir = self.yolo_algilayici.hazir
-        self.yolo_durum_lbl = QLabel(
-            "YOLO: HAZIR ✓" if yolo_hazir else "YOLO: DEVRE DIŞI ✗")
-        self.yolo_durum_lbl.setStyleSheet(
-            "color: #00FF66; font-weight: bold;" if yolo_hazir
-            else "color: #FF6666; font-weight: bold;")
+        if not yolo_hazir:
+            self.yolo_durum_lbl = QLabel("⚠ EĞİTİM MODELİ (.pt) BULUNAMADI!")
+            self.yolo_durum_lbl.setStyleSheet(
+                "color: #FF0000; font-weight: bold; border: 1px solid #FF0000; "
+                "padding: 4px; border-radius: 3px; background: rgba(255,0,0,0.1);")
+        else:
+            model_sayisi = len(self.yolo_algilayici.modeller)
+            self.yolo_durum_lbl = QLabel(f"YOLO: {model_sayisi} MODEL AKTİF ✓")
+            self.yolo_durum_lbl.setStyleSheet("color: #00FF66; font-weight: bold;")
         sag.addWidget(self.yolo_durum_lbl)
 
         # ── PID AYARLARI ──
@@ -3019,8 +2979,14 @@ class AnaEkran(QMainWindow):
         if oncelikli_hedef and self.kamera_modu:
             frame_w = self.goruntu._kare.width() if self.goruntu._kare else 1280
             frame_h = self.goruntu._kare.height() if self.goruntu._kare else 720
-            delta_x = oncelikli_hedef.x - frame_w / 2.0
-            delta_y = oncelikli_hedef.y - frame_h / 2.0
+            
+            # Tahmini sistem gecikmesi (0.15 sn önleme / Lead Aiming)
+            gecikme = 0.15
+            onleme_x = oncelikli_hedef.x + (oncelikli_hedef.hiz_x * gecikme)
+            onleme_y = oncelikli_hedef.y + (oncelikli_hedef.hiz_y * gecikme)
+            
+            delta_x = onleme_x - frame_w / 2.0
+            delta_y = onleme_y - frame_h / 2.0
             oncelikli_hedef.delta_x = delta_x
             oncelikli_hedef.delta_y = delta_y
 
@@ -3046,14 +3012,12 @@ class AnaEkran(QMainWindow):
 
         # ── Servo açı hesapla ──
         if oncelikli_hedef:
-            # Hızlı hareket tahmini varsa, onu da göz önüne al
-            if oncelikli_hedef.tahmin_aci != 0 and math.hypot(oncelikli_hedef.hiz_x, oncelikli_hedef.hiz_y) > 80:
-                # Hızlı hareket: tahmin açısını biraz kullan (prediction-informed tracking)
-                target_pan = oncelikli_hedef.aci * 0.8 + oncelikli_hedef.tahmin_aci * 0.2
-                target_tilt = oncelikli_hedef.yukselti_aci * 0.8 + oncelikli_hedef.tahmin_yuk * 0.2
-            else:
-                target_pan = oncelikli_hedef.aci
-                target_tilt = oncelikli_hedef.yukselti_aci
+            # Önleme noktası üzerinden doğrudan hedef açısını belirle
+            onleme_aci = self.takip._px_aci(onleme_x, self.azimut, self.gov, frame_w)
+            onleme_yuk = self.takip._px_yukselti(onleme_y, frame_h)
+            
+            target_pan = onleme_aci
+            target_tilt = onleme_yuk
         else:
             target_pan = self.azimut
             target_tilt = 0.0
