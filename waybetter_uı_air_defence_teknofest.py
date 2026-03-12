@@ -862,9 +862,14 @@ class PerformansLog:
 
     def _dosya_olustur(self):
         zaman = time.strftime("%Y%m%d_%H%M%S")
-        dosya_adi = os.path.join(os.path.dirname(__file__),
-                                 f"performans_{zaman}.csv")
+        # Script dizinini temel alarak runtime/captures yolunu oluştur
+        script_dir = Path(__file__).parent.absolute()
+        log_dir = script_dir / "runtime" / "captures"
+        
         try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            dosya_adi = log_dir / f"performans_{zaman}.csv"
+            
             self._dosya = open(dosya_adi, "w", newline="", encoding="utf-8")
             self._writer = csv.writer(self._dosya)
             self._writer.writerow([
@@ -2975,38 +2980,43 @@ class AnaEkran(QMainWindow):
         delta_x, delta_y = 0.0, 0.0
         pid_out_x, pid_out_y = 0.0, 0.0
         frame_edge_risk = 0.0
+        
+        # Ekran boyutlarını belirle (Kamera modunda gerçek, simülasyonda varsayılan)
+        frame_w = self.goruntu._kare.width() if (self.kamera_modu and self.goruntu._kare) else 1280
+        frame_h = self.goruntu._kare.height() if (self.kamera_modu and self.goruntu._kare) else 720
+        onleme_x, onleme_y = frame_w / 2.0, frame_h / 2.0
 
-        if oncelikli_hedef and self.kamera_modu:
-            frame_w = self.goruntu._kare.width() if self.goruntu._kare else 1280
-            frame_h = self.goruntu._kare.height() if self.goruntu._kare else 720
-            
-            # Tahmini sistem gecikmesi (0.15 sn önleme / Lead Aiming)
-            gecikme = 0.15
-            onleme_x = oncelikli_hedef.x + (oncelikli_hedef.hiz_x * gecikme)
-            onleme_y = oncelikli_hedef.y + (oncelikli_hedef.hiz_y * gecikme)
-            
-            delta_x = onleme_x - frame_w / 2.0
-            delta_y = onleme_y - frame_h / 2.0
-            oncelikli_hedef.delta_x = delta_x
-            oncelikli_hedef.delta_y = delta_y
+        if oncelikli_hedef:
+            if self.kamera_modu:
+                # Tahmini sistem gecikmesi (0.15 sn önleme / Lead Aiming)
+                gecikme = 0.15
+                onleme_x = oncelikli_hedef.x + (oncelikli_hedef.hiz_x * gecikme)
+                onleme_y = oncelikli_hedef.y + (oncelikli_hedef.hiz_y * gecikme)
+                
+                delta_x = onleme_x - frame_w / 2.0
+                delta_y = onleme_y - frame_h / 2.0
+                oncelikli_hedef.delta_x = delta_x
+                oncelikli_hedef.delta_y = delta_y
 
-            # ── Frame Edge Risk Detection (Hızlı Nesneler) ──
-            # Eğer nesne frame kenarına yaklaşıyorsa risk arttır
-            edge_threshold = frame_w * 0.15  # %15 kenar bölgesi
-            if abs(delta_x) > edge_threshold or abs(delta_y) > frame_h * 0.15:
-                # Kenardan çıkması riski var, hız vektörünü kontrol et
-                h_norm = math.hypot(oncelikli_hedef.hiz_x, oncelikli_hedef.hiz_y)
-                if h_norm > 60:  # Hızlı hareket
-                    frame_edge_risk = min(1.0, (abs(delta_x) / edge_threshold) ** 1.5)
+                # ── Frame Edge Risk Detection (Hızlı Nesneler) ──
+                edge_threshold = frame_w * 0.15
+                if abs(delta_x) > edge_threshold or abs(delta_y) > frame_h * 0.15:
+                    h_norm = math.hypot(oncelikli_hedef.hiz_x, oncelikli_hedef.hiz_y)
+                    if h_norm > 60:
+                        frame_edge_risk = min(1.0, (abs(delta_x) / edge_threshold) ** 1.5)
+            else:
+                # Simülasyon modunda açısal farktan delta türet
+                delta_x = (oncelikli_hedef.aci - self.azimut) * (frame_w / self.gov)
+                delta_y = (oncelikli_hedef.yukselti_aci - 0.0) * (frame_h / 22.5) # Dikey FOV varsayılan 22.5
+                onleme_x = (frame_w / 2.0) + delta_x
+                onleme_y = (frame_h / 2.0) - delta_y
 
             # ── PID Kontrolcü çıkışı (kilitleme stabilitesi göz önüne alınarak) ──
             lock_strength = self.takip._lock_ozellikleri.get(oncelikli_hedef.id, 0.0)
             pid_out_x = self.pid_pan.hesapla(delta_x)
             pid_out_y = self.pid_tilt.hesapla(delta_y)
             
-            # Kilitleme istikrarını artmışsa, PID integral'i biraz sınırla (oscillation azaltması)
             if lock_strength > 0.6:
-                # Strong lock: integral windup'ı azalt
                 self.pid_pan._integral *= 0.95
                 self.pid_tilt._integral *= 0.95
 
