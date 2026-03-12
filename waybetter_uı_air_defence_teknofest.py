@@ -1759,9 +1759,6 @@ class DurumPaneli(QWidget):
         else:
             sure = "00:00"
 
-        ms = "KAMERA" if self.kamera_modu else "SİMÜLASYON"
-        mr = COL_GREEN if self.kamera_modu else COL_AMBER
-
         # En yüksek öncelikli hedefin puanı
         en_oncelikli = None
         for h in self._hedefler:
@@ -1774,7 +1771,6 @@ class DurumPaneli(QWidget):
         ates_renk = COL_GREEN if self._ates_hazir else COL_RED
 
         rows = [
-            ("MOD",           ms,                       mr),
             ("TAKİP",         f"{toplam} NESNE",        COL_CYAN),
             ("GÖV İÇİ",      f"{gi}",                  COL_CYAN),
             ("TEHDİT",        f"{ts}",                  COL_RED if ts else COL_GREEN),
