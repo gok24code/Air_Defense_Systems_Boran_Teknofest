@@ -7,6 +7,8 @@ long suankiAdim = 0;
 // Sen belirttin: 180 derece 100 step ise, 360 derece 200 step'tir.
 const int tamTurAdim = 200; 
 
+char searchKey[] = "x-";
+
 void setup() {
   pinMode(stepPin, OUTPUT);
   pinMode(dirPin, OUTPUT);
@@ -15,8 +17,8 @@ void setup() {
 
 void loop() {
   if (Serial.available() > 0) {
-    // "p-" verisini bulana kadar bekle
-    if (Serial.find("p-")) {
+    // "x-" verisini bulana kadar bekle
+    if (Serial.find(searchKey)) {
       
       // Gelen yeni dereceyi oku (Örn: p-180 veya p-90)
       float hedefDerece = Serial.parseFloat();
@@ -27,7 +29,7 @@ void loop() {
       
       // Mutlak farkı hesapla (Neredeyim? - Nereye gideceğim?)
       long fark = hedefAdim - suankiAdim;
-
+       
       if (fark != 0) {
         // Fark pozitifse ileri, negatifse geri yöne ayarla
         if (fark > 0) {
@@ -40,9 +42,9 @@ void loop() {
         // Sadece aradaki fark (mutlak mesafe) kadar step at
         for (long i = 0; i < fark; i++) {
           digitalWrite(stepPin, HIGH);
-          delayMicroseconds(1000); // Hızı buradan ayarlayabilirsin
+          delayMicroseconds(2000); // Hızı buradan ayarlayabilirsin
           digitalWrite(stepPin, LOW);
-          delayMicroseconds(1000);
+          delayMicroseconds(2000);
         }
 
         // Hedefe ulaşıldı, yeni konumu hafızaya al

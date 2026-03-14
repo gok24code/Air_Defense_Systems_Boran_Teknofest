@@ -161,9 +161,7 @@ class AlgilamaModu(Enum):
 
 
 class SeriModu(Enum):
-    ACI = "Açı (p-tilt, y-pan)"
-    DELTA = "Delta (dx, dy)"
-
+    ACI = "Açı (x-pan, y-tilt)"
 
 # Ön-hesaplanmış QFont nesneleri (paintEvent'te her karede yeniden oluşturmayı önler)
 _FONT_MONO_7  = QFont(FONT_MONO, 7)
@@ -2108,10 +2106,12 @@ class AnaEkran(QMainWindow):
             print("[UYARI] Hiçbir kamera tespit edilmedi — simulasyon moduna geçiliyor")
             self.kamera_modu = False
 
-        # Serial port attributes
-        self.serial_port: Optional[serial.Serial] = None
-        self.serial_port_name: str = ""
-        self.serial_baud_rate: int = 115200
+        # Serial port attributes (Separate X and Y axis arduinos)
+        self.serial_port_x: Optional[serial.Serial] = None
+        self.serial_port_y: Optional[serial.Serial] = None
+        self.serial_port_name_x: str = ""
+        self.serial_port_name_y: str = ""
+        self.serial_baud_rate: int = 9600
 
         # Widget'lar
         self.goruntu = KameraGorunumu()
@@ -2425,26 +2425,36 @@ class AnaEkran(QMainWindow):
         self.btn_hsv.pressed.connect(self._hsv_toggle)
         sag.addWidget(self.btn_hsv)
 
-        # Serial Port Control
-        gb_serial = QGroupBox("◆ SERİ PORT KONTROL")
+        # Serial Port Control (Dual Arduino Support)
+        gb_serial = QGroupBox("◆ SERİ PORT KONTROL (X & Y)")
         gb_serial.setObjectName("bolumBaslik")
         vbox_serial = QVBoxLayout(gb_serial)
 
-        # Port Selection
-        serial_port_layout = QHBoxLayout()
-        serial_port_layout.addWidget(QLabel("Port:"))
-        self.serial_port_combo = QComboBox()
-        self.serial_port_combo.addItems(self.get_available_serial_ports())
-        self.serial_port_name = self.serial_port_combo.currentText() # Initialize with current selection
-        self.serial_port_combo.currentIndexChanged.connect(self._serial_port_selected)
-        serial_port_layout.addWidget(self.serial_port_combo)
-        vbox_serial.addLayout(serial_port_layout)
+        # X-Axis Port Selection
+        serial_port_x_layout = QHBoxLayout()
+        serial_port_x_layout.addWidget(QLabel("X-Port (Pan):"))
+        self.serial_port_combo_x = QComboBox()
+        self.serial_port_combo_x.addItems(self.get_available_serial_ports())
+        self.serial_port_name_x = self.serial_port_combo_x.currentText()
+        self.serial_port_combo_x.currentIndexChanged.connect(self._serial_port_selected_x)
+        serial_port_x_layout.addWidget(self.serial_port_combo_x)
+        vbox_serial.addLayout(serial_port_x_layout)
+
+        # Y-Axis Port Selection
+        serial_port_y_layout = QHBoxLayout()
+        serial_port_y_layout.addWidget(QLabel("Y-Port (Tilt):"))
+        self.serial_port_combo_y = QComboBox()
+        self.serial_port_combo_y.addItems(self.get_available_serial_ports())
+        self.serial_port_name_y = self.serial_port_combo_y.currentText()
+        self.serial_port_combo_y.currentIndexChanged.connect(self._serial_port_selected_y)
+        serial_port_y_layout.addWidget(self.serial_port_combo_y)
+        vbox_serial.addLayout(serial_port_y_layout)
 
         # Baud Rate
         baud_rate_layout = QHBoxLayout()
-        baud_rate_layout.addWidget(QLabel("Baud:"))
+        baud_rate_layout.addWidget(QLabel("Baud Rate:"))
         self.baud_rate_spinbox = QSpinBox()
-        self.baud_rate_spinbox.setRange(9600, 115200) # Common baud rates
+        self.baud_rate_spinbox.setRange(9600, 115200)
         self.baud_rate_spinbox.setValue(self.serial_baud_rate)
         self.baud_rate_spinbox.valueChanged.connect(self._baud_rate_changed)
         baud_rate_layout.addWidget(self.baud_rate_spinbox)
@@ -2461,15 +2471,15 @@ class AnaEkran(QMainWindow):
 
         # Connect/Disconnect Buttons
         serial_btn_layout = QHBoxLayout()
-        self.btn_serial_connect = QPushButton("🔌 BAĞLAN")
+        self.btn_serial_connect = QPushButton("🔌 BAĞLAN (HEPSİ)")
         self.btn_serial_connect.setObjectName("kontrolBtn")
         self.btn_serial_connect.pressed.connect(self._connect_serial)
         serial_btn_layout.addWidget(self.btn_serial_connect)
 
-        self.btn_serial_disconnect = QPushButton("🚫 KES")
+        self.btn_serial_disconnect = QPushButton("🚫 BAĞLANTIYI KES")
         self.btn_serial_disconnect.setObjectName("kontrolBtn")
         self.btn_serial_disconnect.pressed.connect(self._disconnect_serial)
-        self.btn_serial_disconnect.setEnabled(False) # Initially disabled
+        self.btn_serial_disconnect.setEnabled(False)
         serial_btn_layout.addWidget(self.btn_serial_disconnect)
         vbox_serial.addLayout(serial_btn_layout)
 
@@ -2805,14 +2815,18 @@ class AnaEkran(QMainWindow):
             en_yakin.yok_olma_sayaci = 45  # Animasyon süresi
             self.durum.imha_sayisi += 1
 
-        # Seri port açıksa "ateş" komutu gönder
-        if self.serial_port and self.serial_port.is_open:
+        # Seri port açıksa "ateş" komutu gönder (Her iki Arduino'ya da bildir)
+        fire_cmd = b"F-1\n"
+        if self.serial_port_x and self.serial_port_x.is_open:
             try:
-                self.serial_port.write(b"F-1\n") # "Fire" command
-                print("Sent: F-1") # For debugging
-            except serial.SerialException as e:
-                print(f"Seri porta yazma hatası: {e}")
-                self._disconnect_serial() # Disconnect on error
+                self.serial_port_x.write(fire_cmd)
+                print("[X] Sent: F-1")
+            except serial.SerialException: pass
+        if self.serial_port_y and self.serial_port_y.is_open:
+            try:
+                self.serial_port_y.write(fire_cmd)
+                print("[Y] Sent: F-1")
+            except serial.SerialException: pass
 
     def _sifirla(self):
         self.durum.imha_sayisi = 0
@@ -2896,35 +2910,55 @@ class AnaEkran(QMainWindow):
         else:
             super().keyPressEvent(event)
     # ══════════════════ SERİ PORT OLAYLARI ══════════════════
-    def _serial_port_selected(self, index):
-        self.serial_port_name = self.serial_port_combo.currentText()
+    def _serial_port_selected_x(self, index):
+        self.serial_port_name_x = self.serial_port_combo_x.currentText()
+        
+    def _serial_port_selected_y(self, index):
+        self.serial_port_name_y = self.serial_port_combo_y.currentText()
+
     def _baud_rate_changed(self, value):
         self.serial_baud_rate = value
+
     def _connect_serial(self):
-        if not self.serial_port_name:
-            print("Seri port seçili değil.")
-            return
-        try:
-            self.serial_port = serial.Serial(
-                self.serial_port_name, self.serial_baud_rate, timeout=1)
-            print(f"Seri port {self.serial_port_name} {self.serial_baud_rate} baud ile bağlandı.")
+        # Connect X Port
+        if self.serial_port_name_x:
+            try:
+                self.serial_port_x = serial.Serial(
+                    self.serial_port_name_x, self.serial_baud_rate, timeout=1)
+                print(f"[X-EKSENİ] {self.serial_port_name_x} bağlandı.")
+            except serial.SerialException as e:
+                print(f"[HATA] X-Ekseni bağlanılamadı: {e}")
+
+        # Connect Y Port
+        if self.serial_port_name_y:
+            try:
+                self.serial_port_y = serial.Serial(
+                    self.serial_port_name_y, self.serial_baud_rate, timeout=1)
+                print(f"[Y-EKSENİ] {self.serial_port_name_y} bağlandı.")
+            except serial.SerialException as e:
+                print(f"[HATA] Y-Ekseni bağlanılamadı: {e}")
+
+        if self.serial_port_x or self.serial_port_y:
             self.btn_serial_connect.setEnabled(False)
             self.btn_serial_disconnect.setEnabled(True)
-            self.serial_port_combo.setEnabled(False)
+            self.serial_port_combo_x.setEnabled(False)
+            self.serial_port_combo_y.setEnabled(False)
             self.baud_rate_spinbox.setEnabled(False)
-        except serial.SerialException as e:
-            print(f"Seri porta bağlanılamadı: {e}")
+
     def _disconnect_serial(self):
-        if self.serial_port and self.serial_port.is_open:
-            self.serial_port.close()
-            self.serial_port = None
-            print("Seri port bağlantısı kesildi.")
-            self.btn_serial_connect.setEnabled(True)
-            self.btn_serial_disconnect.setEnabled(False)
-            self.serial_port_combo.setEnabled(True)
-            self.baud_rate_spinbox.setEnabled(True)
-        else:
-            print("Seri port zaten bağlı değil.")
+        if self.serial_port_x and self.serial_port_x.is_open:
+            self.serial_port_x.close()
+            self.serial_port_x = None
+        if self.serial_port_y and self.serial_port_y.is_open:
+            self.serial_port_y.close()
+            self.serial_port_y = None
+        
+        print("Seri port bağlantıları kesildi.")
+        self.btn_serial_connect.setEnabled(True)
+        self.btn_serial_disconnect.setEnabled(False)
+        self.serial_port_combo_x.setEnabled(True)
+        self.serial_port_combo_y.setEnabled(True)
+        self.baud_rate_spinbox.setEnabled(True)
     # ══════════════════ ANA DÖNGÜ ══════════════════
     def _guncelle(self):
         simdi = time.time()
@@ -3098,19 +3132,25 @@ class AnaEkran(QMainWindow):
                 "padding: 4px; border: 1px solid rgba(255,0,0,0.3); "
                 "border-radius: 3px;")
 
-        # ── Seri port gönderimi (PID çıkışı ile) ──
-        if self.serial_port and self.serial_port.is_open:
-            if simdi - self._son_seri_gonderim >= self._SERI_MIN_ARALIK:
-                try:
-                    if self.seri_modu == SeriModu.DELTA:
-                        # PID çıkışını delta olarak gönder (daha akıcı hareket)
-                        command = f"dx-{pid_out_x:.0f}, dy-{pid_out_y:.0f}\n"
-                    else:
-                        command = f"p-{target_tilt:.1f}, y-{target_pan:.1f}\n"
-                    self.serial_port.write(command.encode('utf-8'))
-                    self._son_seri_gonderim = simdi
-                except serial.SerialException:
-                    self._disconnect_serial()
+        # ── Seri port gönderimi (Eksenler Düzeltildi: X=Pan, Y=Tilt) ──
+        if simdi - self._son_seri_gonderim >= self._SERI_MIN_ARALIK:
+            try:
+                # X ÇİPİ (X-Axis Chip) -> x- (Pan/Yaw) Verisi Gönderimi
+                if self.serial_port_x and self.serial_port_x.is_open:
+                    cmd_x = f"x-{target_pan:.1f}\n"
+                    self.serial_port_x.write(cmd_x.encode('utf-8'))
+                    print(f"[X-PAN] Sent: {cmd_x.strip()}")
+
+                # Y ÇİPİ (Y-Axis Chip) -> y- (Tilt/Pitch) Verisi Gönderimi
+                if self.serial_port_y and self.serial_port_y.is_open:
+                    cmd_y = f"y-{target_tilt:.1f}\n"
+                    self.serial_port_y.write(cmd_y.encode('utf-8'))
+                    print(f"[Y-TILT] Sent: {cmd_y.strip()}")
+                
+                self._son_seri_gonderim = simdi
+            except serial.SerialException:
+                # Herhangi bir hata durumunda bağlantıları kes
+                self._disconnect_serial()
 
         # ── Performans Log ──
         self.perf_log.kaydet(

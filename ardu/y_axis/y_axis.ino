@@ -13,10 +13,12 @@ void setup() {
   Serial.begin(9600);
 }
 
+char searchKey[] ="y-"; 
+
 void loop() {
   if (Serial.available() > 0) {
     // "p-" verisini bulana kadar bekle
-    if (Serial.find("y-")) {
+    if (Serial.find(searchKey)) {
       
       // Gelen yeni dereceyi oku (Örn: p-180 veya p-90)
       float hedefDerece = Serial.parseFloat();
