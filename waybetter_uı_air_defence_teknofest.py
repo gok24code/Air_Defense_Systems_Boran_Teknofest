@@ -894,9 +894,9 @@ class HedefTakipMotoru:
     def __init__(self, hsv_ayar: HSVAyarlari):
         self.hedefler: List[Hedef] = []
         self._id = 0
-        self.maks_kayip = 15  # Kalman ile daha uzun süre takip edebiliriz
-        self.esleme_mesafe = 100
-        self.esleme_mesafe_uzak = 150  # Uzak nesneler için daha göniş
+        self.maks_kayip = 4  # Hayalet (ghost) hedefleri hızla silmek için düşürüldü
+        self.esleme_mesafe = 250 # Hareketli objeleri kaçırmamak için artırıldı
+        self.esleme_mesafe_uzak = 300  # Uzak nesneler için daha geniş
         self._hsv = hsv_ayar
         # Per-hedef Kalman filtreleri
         self._kalmanlar: dict = {}        # {hedef_id: KalmanTakip}
@@ -972,10 +972,10 @@ class HedefTakipMotoru:
                 is_uzak = mesafe_tahmin >= self._hsv.mesafe_esik_uzak
                 if is_uzak:
                     self._uzak_nesneler.add(hedef.id)
-                    lock_boost = 0.55  # MAKSIMUM hızlı (4x — ultra agresif uzak kilitleme, ~2 frame)
+                    lock_boost = 0.8  # ANINDA (ultra agresif uzak kilitleme)
                 else:
                     self._uzak_nesneler.discard(hedef.id)
-                    lock_boost = 0.15  # Normal hız
+                    lock_boost = 0.5  # Çok hızlı (2 karede full kilit)
                 self._lock_ozellikleri[hedef.id] = min(1.0, self._lock_ozellikleri[hedef.id] + lock_boost)
 
                 # Hız hesapla (son 3+ konum varsa)
