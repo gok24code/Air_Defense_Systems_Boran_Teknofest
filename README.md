@@ -18,7 +18,7 @@
 - [Teknik Gereksinimler ve Kurulum](#️-teknik-gereksinimler--kurulum)
 - [Kullanım](#-kullanım)
 - [Modüller ve Sınıflar](#-modüller-ve-sınıflar)
-- [Algılama Modları](#-algılama-modları)
+- [🎯 Algılama Mantığı](#-algılama-mantığı)
 - [Konfigürasyon ve Sabitler](#️-konfigürasyon-ve-sabitler)
 - [Performans](#-performans)
 - [Katkıda Bulunma](#️-katkıda-bulunma)
@@ -31,7 +31,7 @@
 
 - **YOLOv8** derin öğrenme modeli ile şekil/nesne bazlı **dost-düşman sınıflandırma** (`dost`, `düşman`)
 - **HSV renk uzayı** analizi ile renk bazlı tespit (kırmızı = düşman, mavi/yeşil = dost)
-- **Üç algılama modu:** Sadece HSV, Sadece YOLO, Hibrit (YOLO birincil + HSV yedek)
+- **Hassas Kilitlenme:** YOLO ile tespit edilen bölge içinde HSV taraması yaparak en hassas noktaya (örneğin balon merkezi) kilitlenme.
 - GPU üzerinde **FP16 (half-precision)** çıkarım + `fuse()` katman birleştirme ile optimize performans
 
 ### 🎯 Gelişmiş Hedef Takip
@@ -221,7 +221,6 @@ Uygulama varsayılan olarak **tam ekran** açılır. Çıkış için `Escape` ve
 | -------------- | ------------------------------------------------------------------------------------ |
 | `Hedef`        | 33 alanlı dataclass — konum, hız, Kalman tahmini, sınıf, güven, öncelik puanı vb.    |
 | `HSVAyarlari`  | Canlı ayarlanabilir HSV eşik değerleri (2 kırmızı aralık + mavi + yeşil + morfoloji) |
-| `AlgilamaModu` | Enum — `SADECE_HSV`, `SADECE_YOLO`, `HIBRIT`                                         |
 | `SeriModu`     | Enum — `ACI` (açı gönder), `DELTA` (delta piksel gönder)                             |
 
 ### Algılama Katmanı
@@ -231,7 +230,7 @@ Uygulama varsayılan olarak **tam ekran** açılır. Çıkış için `Escape` ve
 | `KirmiziAlgilayici` | HSV renk uzayında kırmızı nesne tespiti (çift aralık, morfoloji, alan filtreleme) |
 | `RenkDogrulayici`   | YOLO tespitlerinin renk sınıfını HSV analizi ile doğrular (kırmızı/mavi/yeşil)    |
 | `YoloAlgilayici`    | YOLOv8 modeli — CUDA üzerinde FP16 çıkarım, `fuse()` optimizasyonu, 640px giriş   |
-| `HibritAlgilayici`  | Orkestratör — YOLO ve HSV sonuçlarını birleştirir, IoU tabanlı çakışma kontrolü   |
+| `HibritAlgilayici`  | **Orkestratör** — YOLO ile gövde tespiti yapar ve gövde içinde HSV ile hassas kilitlenme noktası arar. |
 
 ### Takip ve Kontrol
 
@@ -257,26 +256,15 @@ Uygulama varsayılan olarak **tam ekran** açılır. Çıkış için `Escape` ve
 
 ---
 
-## 🔀 Algılama Modları
+## 🎯 Algılama Mantığı
 
-### 1. Sadece HSV
+Sistem artık tek bir optimize edilmiş **Hibrit** modda çalışmaktadır:
 
-- Yalnızca HSV renk analizi ile kırmızı nesne tespiti
-- YOLO/torch gerektirmez — düşük donanımda çalışır
-- Sadece renk bazlı algılama (şekil ayrımı yapılamaz)
-
-### 2. Sadece YOLO
-
-- YOLOv8 modeli ile nesne algılama + HSV renk doğrulama
-- Sınıf bazlı ayrım (dost/düşman)
-- CUDA GPU gerektirir (FP16 ile yaklaşık 2x hızlanma)
-
-### 3. Hibrit (Önerilen)
-
-- **YOLO birincil** algılayıcı olarak çalışır
-- **HSV yedek** olarak YOLO'nun kaçırdıklarını tespit eder
-- IoU kontrolü ile çift sayım önlenir
-- En güçlü ve güvenilir mod
+1. **YOLO Öncelikli Algılama**: Sistem tüm karede nesne tespiti için YOLO modellerini kullanır.
+2. **ROI (Bölge) Analizi**: YOLO tarafından tespit edilen her nesne için bir "ilgi bölgesi" (Bounding Box) oluşturulur.
+3. **Hassas HSV Taraması**: YOLO kutusunun içinde, nesnenin (örneğin bir balon veya hassas nokta) merkezini tam olarak belirlemek için yüksek hassasiyetli HSV taraması yapılır.
+4. **Hassas Kilitlenme**: Servo motorlar (Pan ve Tilt), YOLO kutusunun merkezi yerine, bu kutu içindeki HSV ile tespit edilen hassas noktaya göre yönlendirilir.
+5. **Gövde Modu (Fallback)**: Eğer YOLO kutusu içinde HSV ile belirli bir nokta tespit edilemezse, sistem YOLO kutusunun geometrik merkezine kilitlenir.
 
 ---
 

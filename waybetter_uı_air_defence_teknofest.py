@@ -154,12 +154,6 @@ KALIBRASYON_DOSYA = "kalibrasyon.json"
 
 # ── Algılama ve Seri Port Modları ──
 
-class AlgilamaModu(Enum):
-    SADECE_HSV = "Sadece HSV"
-    SADECE_YOLO = "Sadece YOLO"
-    HIBRIT = "Hibrit (YOLO+HSV)"
-
-
 class SeriModu(Enum):
     ACI = "Açı (x-pan, y-tilt)"
 
@@ -196,7 +190,7 @@ class Hedef:
     dost: bool = False           # True = dost (mavi/yeşil), False = düşman/bilinmiyor
     delta_x: float = 0.0        # Merkeze piksel delta X
     delta_y: float = 0.0        # Merkeze piksel delta Y
-    kaynak: str = "hsv"          # Algılama kaynağı: "yolo"/"hsv"/"hibrit"
+    kaynak: str = "hibrit"          # Algılama kaynağı: "yolo"/"hsv"/"hibrit"
     # Simülasyon
     sim_mesafe: float = 200.0
     sim_hiz: float = 0.1
@@ -624,7 +618,7 @@ class CokluYoloManager:
         ax1, ay1, aw, ah = a[0], a[1], a[2], a[3]
         bx1, by1, bw, bh = b[0], b[1], b[2], b[3]
         inter_x = max(0, min(ax1+aw, bx1+bw) - max(ax1, bx1))
-        inter_y = max(0, min(ay1+ah, by1+bh) - max(ay1, by1))
+        inter_y = max(0, min(ax1+ah, bx1+bw) - max(ax1, bx1))
         return (inter_x * inter_y) / max(aw*ah + bw*bh - (inter_x * inter_y), 1)
 
 # ═══════════════════ HİBRİT ALGILAYICI ════════════════════════════════
@@ -633,12 +627,10 @@ class HibritAlgilayici:
     """Gövde tespiti sonrası balon araması yapan hiyerarşik yapı."""
     def __init__(self, hsv_ayar: HSVAyarlari,
                  yolo: Optional[CokluYoloManager] = None,
-                 renk: Optional[RenkDogrulayici] = None,
-                 mod: AlgilamaModu = AlgilamaModu.SADECE_HSV):
+                 renk: Optional[RenkDogrulayici] = None):
         self.hsv_algilayici = KirmiziAlgilayici(hsv_ayar)
         self.yolo = yolo
         self.renk = renk
-        self.mod = mod
         self._hsv_ayar = hsv_ayar
         
     @property
@@ -662,10 +654,7 @@ class HibritAlgilayici:
         return self.hsv_algilayici.son_konturlar
 
     def algila(self, kare: np.ndarray, uzak_nesneler: bool = False) -> List[Tuple]:
-        if self.mod == AlgilamaModu.SADECE_HSV:
-            hsv_sonuc = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
-            return [(bx + bw//2, by + bh//2, bw, bh, alan, tip, 1.0, "kirmizi", "YEDEK") for bx, by, bw, bh, alan, tip in hsv_sonuc]
-        
+        # Öncelik her zaman YOLO'dadır
         final_tespitler = []
         yolo_sonuclar = []
         if self.yolo and self.yolo.hazir:
@@ -680,18 +669,19 @@ class HibritAlgilayici:
                 
             roi = kare[y1:y2, x1:x2]
             
-            # 2. Gövde içinde BALON ara (Daha hassas HSV)
+            # 2. Gövde içinde (YOLO dikdörtgeni içinde) HSV taraması yap
             balon_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
             
             if balon_sonuclar:
-                # En büyük balonu seç
+                # En büyük HSV tespitini seç (Balon/Hassas nokta)
                 balon = max(balon_sonuclar, key=lambda b: b[4])
                 bbx, bby, bbw, bbh, balan, _ = balon
-                # Global merkeze dönüştür
+                # Global merkeze dönüştür (YOLO kutusu içindeki HSV koordinatı)
                 target_x = bx + bbx + (bbw // 2)
                 target_y = by + bby + (bbh // 2)
                 kilit_tipi = "HASSAS (BALON)"
             else:
+                # HSV bulunamazsa YOLO merkezini kullan
                 target_x, target_y = bx + (bw // 2), by + (bh // 2)
                 kilit_tipi = "GOVDE"
                 
@@ -702,24 +692,6 @@ class HibritAlgilayici:
                 "sinif": sinif, "guven": conf, "kaynak": f"{model_ad} + {kilit_tipi}",
                 "renk": renk_durumu, "kilit_tipi": kilit_tipi
             })
-
-        # 3. YEDEK (SADECE_YOLO değilse ve hiçbir şey bulamadıysa tüm karede kırmızı ara)
-        if self.mod != AlgilamaModu.SADECE_YOLO:
-            hsv_yedek = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
-            for (xb, yb, wb, hb, alanb, tipb) in hsv_yedek:
-                # Çakışma kontrolü
-                ortusme = False
-                for ft in final_tespitler:
-                    # Basit mesafe kontrolü
-                    if math.hypot(ft["x"] - (xb + wb//2), ft["y"] - (yb + hb//2)) < (wb + hb)/2:
-                        ortusme = True
-                        break
-                if not ortusme:
-                    final_tespitler.append({
-                        "x": xb + (wb // 2), "y": yb + (hb // 2), "w": wb, "h": hb, "alan": alanb,
-                        "sinif": "BILINMEYEN", "guven": 0.5, "kaynak": "HSV YEDEK",
-                        "renk": "kirmizi", "kilit_tipi": "YEDEK"
-                    })
                     
         # Tuple formatına geri dönüştür (Ana sistem ile uyumluluk için):
         # (bx, by, bw, bh, alan, tip/sinif, guven, renk_sinif, kaynak, kilit_tipi)
@@ -2075,13 +2047,11 @@ class AnaEkran(QMainWindow):
             model_klasoru="weights",
             guven_esik=0.5,
         )
-        self.algilama_modu = AlgilamaModu.HIBRIT
-        self.seri_modu = SeriModu.ACI
+        self.renk_dogrulayici = RenkDogrulayici(self.hsv_ayar)
         self.algilayici = HibritAlgilayici(
             self.hsv_ayar,
             self.yolo_algilayici,
             self.renk_dogrulayici,
-            self.algilama_modu,
         )
         self.takip      = HedefTakipMotoru(self.hsv_ayar)
         self.simulasyon = SimulasyonMotoru(adet=14)
@@ -2317,18 +2287,10 @@ class AnaEkran(QMainWindow):
         kam_yer.addWidget(self.kamera_combo)
         sag.addLayout(kam_yer)
 
-        # ── Algılama modu seçimi ──
+        # ── Algılama Ayarları ──
         lb_alg = QLabel("◆ ALGILAMA AYARLARI")
         lb_alg.setObjectName("bolumBaslik")
         sag.addWidget(lb_alg)
-
-        alg_yer = QHBoxLayout()
-        alg_yer.addWidget(QLabel("Mod:"))
-        self.algilama_combo = QComboBox()
-        self.algilama_combo.addItems([m.value for m in AlgilamaModu])
-        self.algilama_combo.currentIndexChanged.connect(self._algilama_modu_degisti)
-        alg_yer.addWidget(self.algilama_combo)
-        sag.addLayout(alg_yer)
 
         # YOLO güven eşiği
         yolo_yer = QHBoxLayout()
@@ -2842,14 +2804,6 @@ class AnaEkran(QMainWindow):
         self._kamera_idx = idx
         self._kamera_ac(idx)
 
-    def _algilama_modu_degisti(self, idx):
-        """Algılama modunu değiştir (HSV / YOLO / Hibrit)."""
-        modlar = list(AlgilamaModu)
-        if idx < len(modlar):
-            self.algilama_modu = modlar[idx]
-            self.algilayici.mod = self.algilama_modu
-            print(f"[MOD] Algılama modu: {self.algilama_modu.value}")
-
     def _yolo_guven_degisti(self, v):
         """YOLO güven eşiğini güncelle."""
         self.yolo_guven_lbl.setText(f"{v}%")
@@ -3158,7 +3112,7 @@ class AnaEkran(QMainWindow):
             kilitli_id=kilitli_id,
             delta_x=delta_x, delta_y=delta_y,
             servo_pan=target_pan, servo_tilt=target_tilt,
-            algilama_modu=self.algilama_modu.value,
+            algilama_modu="Hibrit",
             ates_hazir=self._ates_hazir,
             oncelik_puani=oncelikli_hedef.oncelik_puani if oncelikli_hedef else 0.0,
         )
