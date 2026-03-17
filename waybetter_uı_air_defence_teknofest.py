@@ -604,7 +604,7 @@ class CokluYoloManager:
                         tespitler.append((x1, y1, x2-x1, y2-y1, float(b.conf[0]), sinif, m_obj["ad"]))
         return self._fusion_nms(tespitler)
 
-    def _fusion_nms(self, tespitler, iou_esik=0.5):
+    def _fusion_nms(self, tespitler, iou_esik=0.4):
         if not tespitler: return []
         tespitler = sorted(tespitler, key=lambda x: x[4], reverse=True)
         secilenler = []
@@ -1396,11 +1396,9 @@ class KameraGorunumu(QWidget):
                 et = f"THD-{hedef.id:03d}"
             else:
                 et = f"OBJ-{hedef.id:03d}"
-            # YOLO sınıf ve güven bilgisi
-            if hedef.sinif:
-                et += f" [{hedef.sinif}]"
-            if hedef.guven > 0:
-                et += f" {hedef.guven:.0%}"
+            
+            # YOLO sınıf ve güven bilgisi kaldırıldı (Kullanıcı isteği)
+            
             p.drawText(sol, ust - 14, et)
             p.drawText(sol, alt + 16, f"{hedef.aci:.1f}°")
             # Mesafe bilgisi
