@@ -761,11 +761,11 @@ class KalmanTakip:
         return float(s[0]), float(s[1]), float(s[2]), float(s[3])
 
 
-# ═══════════════════ PID KONTROLCÜ ═════════════════════════════════════
+# ═══════════════════ "PID "KONTROLCÜ ═════════════════════════════════════
 
 class PIDKontrolcu:
     """
-    PID kontrolcü — servo motor yönlendirme için.
+    PID kontrolcü — step motor yönlendirme için.
     Anti-windup ve çıkış sınırlaması dahil.
     """
 
@@ -1101,6 +1101,8 @@ class HedefTakipMotoru:
             # 2. SINIF PUANI
             s = h_obj.sinif.lower()
             cls_puan = 0
+
+            #====================PUANLAMA UZERINE OLCEKLENDIRME ONCELIGI (SARTNAMEYE GORE DEGISECEK)=======================#
             if "fuz" in s or "missile" in s: cls_puan = 100
             elif "f16" in s or "jet" in s: cls_puan = 80
             elif "iha" in s: cls_puan = 60
@@ -2019,7 +2021,7 @@ class AnaEkran(QMainWindow):
     • HSV ayar paneli (ayrılabilir dock widget)
     • Canlı maske önizleme
     • Otomatik hedef kilitleme (en yakın tehdit)
-    • Servo pan/tilt açı çıkışı
+    • Step Motor pan/tilt açı çıkışı
     • Gerçek FPS sayacı
     • Ekran görüntüsü kaydetme (F5)
     • Tam ekran (F11)
@@ -3163,3 +3165,14 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
+'''
+#===============DEVELOPER DIPNOT=============================#
+ 1-kodun bazı noktalarında "servo" ile ilgili noktalar yazmasına rağmen ana sistemin step motorlar üzerinden hareket etmesi bir sorun teşkil etmemiştir.
+
+ 2-Bu 1. adımda belirtilen step-servo uyuşmazlık durumunu geliştiricilerimiz servoya verilecek serial port 9600 baud üzerinden gönderilen açı verisini hesaplayarak
+ step motorun kullanabileceği step bilgisine dönüştürmüştür /ardu klasöründe arduino ide içerisinde kodlanmış .ino uzantılı C++ kodlarını bulabilirsini
+ 
+ '''
