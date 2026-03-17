@@ -617,9 +617,11 @@ class CokluYoloManager:
     def _iou(self, a, b):
         ax1, ay1, aw, ah = a[0], a[1], a[2], a[3]
         bx1, by1, bw, bh = b[0], b[1], b[2], b[3]
-        inter_x = max(0, min(ax1+aw, bx1+bw) - max(ax1, bx1))
-        inter_y = max(0, min(ax1+ah, bx1+bw) - max(ax1, bx1))
-        return (inter_x * inter_y) / max(aw*ah + bw*bh - (inter_x * inter_y), 1)
+        inter_x = max(0, min(ax1 + aw, bx1 + bw) - max(ax1, bx1))
+        inter_y = max(0, min(ay1 + ah, by1 + bh) - max(ay1, by1))
+        inter_area = inter_x * inter_y
+        union_area = aw * ah + bw * bh - inter_area
+        return inter_area / max(union_area, 1)
 
 # ═══════════════════ HİBRİT ALGILAYICI ════════════════════════════════
 
@@ -1109,7 +1111,10 @@ class HedefTakipMotoru:
             # 4. STABİLİTE
             stabilite_puan = max(0, 1.0 - h_obj.kayip_kare / self.maks_kayip) * 20
             
-            h_obj.oncelik_puani = dist_puan + cls_puan + lock_puan + stabilite_puan
+            # 5. DOĞRULUK PAYI (YOLO Güven Skoru)
+            guven_puan = h_obj.guven * 50
+            
+            h_obj.oncelik_puani = dist_puan + cls_puan + lock_puan + stabilite_puan + guven_puan
 
     @staticmethod
     def _px_aci(px, azimut, gov, gen):
@@ -1292,7 +1297,8 @@ class KameraGorunumu(QWidget):
             d = math.hypot(tx - merkez_x, ty - merkez_y)
             if d < en_yakin_d:
                 en_yakin_d, en_yakin_id = d, t.id
-        self._kilitli_id = en_yakin_id
+        
+        # NOTE: self._kilitli_id is now managed by AnaEkran for system-wide priority consistency.
 
         for hedef in self._hedefler:
             if hedef.vuruldu and hedef.yok_olma_sayaci <= 0:
@@ -2951,6 +2957,7 @@ class AnaEkran(QMainWindow):
 
         # ── PID ile hedef değiştiğinde sıfırla ──
         kilitli_id = oncelikli_hedef.id if oncelikli_hedef else None
+        self.goruntu._kilitli_id = kilitli_id
         if kilitli_id != self._onceki_kilitli_id:
             self.pid_pan.sifirla()
             self.pid_tilt.sifirla()
