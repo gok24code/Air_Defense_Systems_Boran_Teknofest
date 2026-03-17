@@ -154,16 +154,8 @@ KALIBRASYON_DOSYA = "kalibrasyon.json"
 
 # ── Algılama ve Seri Port Modları ──
 
-class AlgilamaModu(Enum):
-    SADECE_HSV = "Sadece HSV"
-    SADECE_YOLO = "Sadece YOLO"
-    HIBRIT = "Hibrit (YOLO+HSV)"
-
-
 class SeriModu(Enum):
-    ACI = "Açı (p-tilt, y-pan)"
-    DELTA = "Delta (dx, dy)"
-
+    ACI = "Açı (x-pan, y-tilt)"
 
 # Ön-hesaplanmış QFont nesneleri (paintEvent'te her karede yeniden oluşturmayı önler)
 _FONT_MONO_7  = QFont(FONT_MONO, 7)
@@ -198,7 +190,7 @@ class Hedef:
     dost: bool = False           # True = dost (mavi/yeşil), False = düşman/bilinmiyor
     delta_x: float = 0.0        # Merkeze piksel delta X
     delta_y: float = 0.0        # Merkeze piksel delta Y
-    kaynak: str = "hsv"          # Algılama kaynağı: "yolo"/"hsv"/"hibrit"
+    kaynak: str = "hibrit"          # Algılama kaynağı: "yolo"/"hsv"/"hibrit"
     # Simülasyon
     sim_mesafe: float = 200.0
     sim_hiz: float = 0.1
@@ -612,7 +604,7 @@ class CokluYoloManager:
                         tespitler.append((x1, y1, x2-x1, y2-y1, float(b.conf[0]), sinif, m_obj["ad"]))
         return self._fusion_nms(tespitler)
 
-    def _fusion_nms(self, tespitler, iou_esik=0.5):
+    def _fusion_nms(self, tespitler, iou_esik=0.4):
         if not tespitler: return []
         tespitler = sorted(tespitler, key=lambda x: x[4], reverse=True)
         secilenler = []
@@ -625,9 +617,11 @@ class CokluYoloManager:
     def _iou(self, a, b):
         ax1, ay1, aw, ah = a[0], a[1], a[2], a[3]
         bx1, by1, bw, bh = b[0], b[1], b[2], b[3]
-        inter_x = max(0, min(ax1+aw, bx1+bw) - max(ax1, bx1))
-        inter_y = max(0, min(ay1+ah, by1+bh) - max(ay1, by1))
-        return (inter_x * inter_y) / max(aw*ah + bw*bh - (inter_x * inter_y), 1)
+        inter_x = max(0, min(ax1 + aw, bx1 + bw) - max(ax1, bx1))
+        inter_y = max(0, min(ay1 + ah, by1 + bh) - max(ay1, by1))
+        inter_area = inter_x * inter_y
+        union_area = aw * ah + bw * bh - inter_area
+        return inter_area / max(union_area, 1)
 
 # ═══════════════════ HİBRİT ALGILAYICI ════════════════════════════════
 
@@ -635,12 +629,10 @@ class HibritAlgilayici:
     """Gövde tespiti sonrası balon araması yapan hiyerarşik yapı."""
     def __init__(self, hsv_ayar: HSVAyarlari,
                  yolo: Optional[CokluYoloManager] = None,
-                 renk: Optional[RenkDogrulayici] = None,
-                 mod: AlgilamaModu = AlgilamaModu.SADECE_HSV):
+                 renk: Optional[RenkDogrulayici] = None):
         self.hsv_algilayici = KirmiziAlgilayici(hsv_ayar)
         self.yolo = yolo
         self.renk = renk
-        self.mod = mod
         self._hsv_ayar = hsv_ayar
         
     @property
@@ -664,10 +656,7 @@ class HibritAlgilayici:
         return self.hsv_algilayici.son_konturlar
 
     def algila(self, kare: np.ndarray, uzak_nesneler: bool = False) -> List[Tuple]:
-        if self.mod == AlgilamaModu.SADECE_HSV:
-            hsv_sonuc = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
-            return [(bx + bw//2, by + bh//2, bw, bh, alan, tip, 1.0, "kirmizi", "YEDEK") for bx, by, bw, bh, alan, tip in hsv_sonuc]
-        
+        # Öncelik her zaman YOLO'dadır
         final_tespitler = []
         yolo_sonuclar = []
         if self.yolo and self.yolo.hazir:
@@ -682,18 +671,19 @@ class HibritAlgilayici:
                 
             roi = kare[y1:y2, x1:x2]
             
-            # 2. Gövde içinde BALON ara (Daha hassas HSV)
+            # 2. Gövde içinde (YOLO dikdörtgeni içinde) HSV taraması yap
             balon_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
             
             if balon_sonuclar:
-                # En büyük balonu seç
+                # En büyük HSV tespitini seç (Balon/Hassas nokta)
                 balon = max(balon_sonuclar, key=lambda b: b[4])
                 bbx, bby, bbw, bbh, balan, _ = balon
-                # Global merkeze dönüştür
+                # Global merkeze dönüştür (YOLO kutusu içindeki HSV koordinatı)
                 target_x = bx + bbx + (bbw // 2)
                 target_y = by + bby + (bbh // 2)
                 kilit_tipi = "HASSAS (BALON)"
             else:
+                # HSV bulunamazsa YOLO merkezini kullan
                 target_x, target_y = bx + (bw // 2), by + (bh // 2)
                 kilit_tipi = "GOVDE"
                 
@@ -704,24 +694,6 @@ class HibritAlgilayici:
                 "sinif": sinif, "guven": conf, "kaynak": f"{model_ad} + {kilit_tipi}",
                 "renk": renk_durumu, "kilit_tipi": kilit_tipi
             })
-
-        # 3. YEDEK (SADECE_YOLO değilse ve hiçbir şey bulamadıysa tüm karede kırmızı ara)
-        if self.mod != AlgilamaModu.SADECE_YOLO:
-            hsv_yedek = self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
-            for (xb, yb, wb, hb, alanb, tipb) in hsv_yedek:
-                # Çakışma kontrolü
-                ortusme = False
-                for ft in final_tespitler:
-                    # Basit mesafe kontrolü
-                    if math.hypot(ft["x"] - (xb + wb//2), ft["y"] - (yb + hb//2)) < (wb + hb)/2:
-                        ortusme = True
-                        break
-                if not ortusme:
-                    final_tespitler.append({
-                        "x": xb + (wb // 2), "y": yb + (hb // 2), "w": wb, "h": hb, "alan": alanb,
-                        "sinif": "BILINMEYEN", "guven": 0.5, "kaynak": "HSV YEDEK",
-                        "renk": "kirmizi", "kilit_tipi": "YEDEK"
-                    })
                     
         # Tuple formatına geri dönüştür (Ana sistem ile uyumluluk için):
         # (bx, by, bw, bh, alan, tip/sinif, guven, renk_sinif, kaynak, kilit_tipi)
@@ -789,11 +761,11 @@ class KalmanTakip:
         return float(s[0]), float(s[1]), float(s[2]), float(s[3])
 
 
-# ═══════════════════ PID KONTROLCÜ ═════════════════════════════════════
+# ═══════════════════ "PID "KONTROLCÜ ═════════════════════════════════════
 
 class PIDKontrolcu:
     """
-    PID kontrolcü — servo motor yönlendirme için.
+    PID kontrolcü — step motor yönlendirme için.
     Anti-windup ve çıkış sınırlaması dahil.
     """
 
@@ -922,9 +894,9 @@ class HedefTakipMotoru:
     def __init__(self, hsv_ayar: HSVAyarlari):
         self.hedefler: List[Hedef] = []
         self._id = 0
-        self.maks_kayip = 15  # Kalman ile daha uzun süre takip edebiliriz
-        self.esleme_mesafe = 100
-        self.esleme_mesafe_uzak = 150  # Uzak nesneler için daha göniş
+        self.maks_kayip = 4  # Hayalet (ghost) hedefleri hızla silmek için düşürüldü
+        self.esleme_mesafe = 250 # Hareketli objeleri kaçırmamak için artırıldı
+        self.esleme_mesafe_uzak = 300  # Uzak nesneler için daha geniş
         self._hsv = hsv_ayar
         # Per-hedef Kalman filtreleri
         self._kalmanlar: dict = {}        # {hedef_id: KalmanTakip}
@@ -1000,10 +972,10 @@ class HedefTakipMotoru:
                 is_uzak = mesafe_tahmin >= self._hsv.mesafe_esik_uzak
                 if is_uzak:
                     self._uzak_nesneler.add(hedef.id)
-                    lock_boost = 0.55  # MAKSIMUM hızlı (4x — ultra agresif uzak kilitleme, ~2 frame)
+                    lock_boost = 0.8  # ANINDA (ultra agresif uzak kilitleme)
                 else:
                     self._uzak_nesneler.discard(hedef.id)
-                    lock_boost = 0.15  # Normal hız
+                    lock_boost = 0.5  # Çok hızlı (2 karede full kilit)
                 self._lock_ozellikleri[hedef.id] = min(1.0, self._lock_ozellikleri[hedef.id] + lock_boost)
 
                 # Hız hesapla (son 3+ konum varsa)
@@ -1129,6 +1101,8 @@ class HedefTakipMotoru:
             # 2. SINIF PUANI
             s = h_obj.sinif.lower()
             cls_puan = 0
+
+            #====================PUANLAMA UZERINE OLCEKLENDIRME ONCELIGI (SARTNAMEYE GORE DEGISECEK)=======================#
             if "fuz" in s or "missile" in s: cls_puan = 100
             elif "f16" in s or "jet" in s: cls_puan = 80
             elif "iha" in s: cls_puan = 60
@@ -1139,7 +1113,10 @@ class HedefTakipMotoru:
             # 4. STABİLİTE
             stabilite_puan = max(0, 1.0 - h_obj.kayip_kare / self.maks_kayip) * 20
             
-            h_obj.oncelik_puani = dist_puan + cls_puan + lock_puan + stabilite_puan
+            # 5. DOĞRULUK PAYI (YOLO Güven Skoru)
+            guven_puan = h_obj.guven * 50
+            
+            h_obj.oncelik_puani = dist_puan + cls_puan + lock_puan + stabilite_puan + guven_puan
 
     @staticmethod
     def _px_aci(px, azimut, gov, gen):
@@ -1322,7 +1299,8 @@ class KameraGorunumu(QWidget):
             d = math.hypot(tx - merkez_x, ty - merkez_y)
             if d < en_yakin_d:
                 en_yakin_d, en_yakin_id = d, t.id
-        self._kilitli_id = en_yakin_id
+        
+        # NOTE: self._kilitli_id is now managed by AnaEkran for system-wide priority consistency.
 
         for hedef in self._hedefler:
             if hedef.vuruldu and hedef.yok_olma_sayaci <= 0:
@@ -1363,20 +1341,18 @@ class KameraGorunumu(QWidget):
 
             # Animasyonlu köşe kilidi — Lock Strength Göz Önüne Alan
             faz = (self._tik * 0.05 + hedef.id) % 1.0
-            nabiz = 1.0 + 0.1 * math.sin(faz * math.pi * 2)
-
             kalinlik = 3.0 if kilitli else 2.0
 
             if self.kamera_modu:
-                sol  = int(bx - bw * 0.55 * nabiz)
-                ust  = int(by - bhv * 0.55 * nabiz)
-                sag  = int(bx + bw * 0.55 * nabiz)
-                alt  = int(by + bhv * 0.55 * nabiz)
-                kenar = int(min(bw, bhv) * 0.35 * nabiz)
+                sol  = int(bx - bw * 0.55)
+                ust  = int(by - bhv * 0.55)
+                sag  = int(bx + bw * 0.55)
+                alt  = int(by + bhv * 0.55)
+                kenar = int(min(bw, bhv) * 0.35)
             else:
-                yr = int((max(bw, bhv) / 2 + 14) * nabiz)
+                yr = int((max(bw, bhv) / 2 + 14))
                 sol, ust, sag, alt = bx - yr, by - yr, bx + yr, by + yr
-                kenar = int(12 * nabiz)
+                kenar = int(12)
 
             # Kilitli hedef: altın sarısı çerçeve (Balon bulunduysa Yeşil)
             cizim_renk = renk
@@ -1422,11 +1398,9 @@ class KameraGorunumu(QWidget):
                 et = f"THD-{hedef.id:03d}"
             else:
                 et = f"OBJ-{hedef.id:03d}"
-            # YOLO sınıf ve güven bilgisi
-            if hedef.sinif:
-                et += f" [{hedef.sinif}]"
-            if hedef.guven > 0:
-                et += f" {hedef.guven:.0%}"
+            
+            # YOLO sınıf ve güven bilgisi kaldırıldı (Kullanıcı isteği)
+            
             p.drawText(sol, ust - 14, et)
             p.drawText(sol, alt + 16, f"{hedef.aci:.1f}°")
             # Mesafe bilgisi
@@ -1759,9 +1733,6 @@ class DurumPaneli(QWidget):
         else:
             sure = "00:00"
 
-        ms = "KAMERA" if self.kamera_modu else "SİMÜLASYON"
-        mr = COL_GREEN if self.kamera_modu else COL_AMBER
-
         # En yüksek öncelikli hedefin puanı
         en_oncelikli = None
         for h in self._hedefler:
@@ -1774,7 +1745,6 @@ class DurumPaneli(QWidget):
         ates_renk = COL_GREEN if self._ates_hazir else COL_RED
 
         rows = [
-            ("MOD",           ms,                       mr),
             ("TAKİP",         f"{toplam} NESNE",        COL_CYAN),
             ("GÖV İÇİ",      f"{gi}",                  COL_CYAN),
             ("TEHDİT",        f"{ts}",                  COL_RED if ts else COL_GREEN),
@@ -2051,7 +2021,7 @@ class AnaEkran(QMainWindow):
     • HSV ayar paneli (ayrılabilir dock widget)
     • Canlı maske önizleme
     • Otomatik hedef kilitleme (en yakın tehdit)
-    • Servo pan/tilt açı çıkışı
+    • Step Motor pan/tilt açı çıkışı
     • Gerçek FPS sayacı
     • Ekran görüntüsü kaydetme (F5)
     • Tam ekran (F11)
@@ -2083,13 +2053,11 @@ class AnaEkran(QMainWindow):
             model_klasoru="weights",
             guven_esik=0.5,
         )
-        self.algilama_modu = AlgilamaModu.HIBRIT
-        self.seri_modu = SeriModu.ACI
+        self.renk_dogrulayici = RenkDogrulayici(self.hsv_ayar)
         self.algilayici = HibritAlgilayici(
             self.hsv_ayar,
             self.yolo_algilayici,
             self.renk_dogrulayici,
-            self.algilama_modu,
         )
         self.takip      = HedefTakipMotoru(self.hsv_ayar)
         self.simulasyon = SimulasyonMotoru(adet=14)
@@ -2112,10 +2080,12 @@ class AnaEkran(QMainWindow):
             print("[UYARI] Hiçbir kamera tespit edilmedi — simulasyon moduna geçiliyor")
             self.kamera_modu = False
 
-        # Serial port attributes
-        self.serial_port: Optional[serial.Serial] = None
-        self.serial_port_name: str = ""
-        self.serial_baud_rate: int = 115200
+        # Serial port attributes (Separate X and Y axis arduinos)
+        self.serial_port_x: Optional[serial.Serial] = None
+        self.serial_port_y: Optional[serial.Serial] = None
+        self.serial_port_name_x: str = ""
+        self.serial_port_name_y: str = ""
+        self.serial_baud_rate: int = 9600
 
         # Widget'lar
         self.goruntu = KameraGorunumu()
@@ -2323,18 +2293,10 @@ class AnaEkran(QMainWindow):
         kam_yer.addWidget(self.kamera_combo)
         sag.addLayout(kam_yer)
 
-        # ── Algılama modu seçimi ──
+        # ── Algılama Ayarları ──
         lb_alg = QLabel("◆ ALGILAMA AYARLARI")
         lb_alg.setObjectName("bolumBaslik")
         sag.addWidget(lb_alg)
-
-        alg_yer = QHBoxLayout()
-        alg_yer.addWidget(QLabel("Mod:"))
-        self.algilama_combo = QComboBox()
-        self.algilama_combo.addItems([m.value for m in AlgilamaModu])
-        self.algilama_combo.currentIndexChanged.connect(self._algilama_modu_degisti)
-        alg_yer.addWidget(self.algilama_combo)
-        sag.addLayout(alg_yer)
 
         # YOLO güven eşiği
         yolo_yer = QHBoxLayout()
@@ -2429,26 +2391,36 @@ class AnaEkran(QMainWindow):
         self.btn_hsv.pressed.connect(self._hsv_toggle)
         sag.addWidget(self.btn_hsv)
 
-        # Serial Port Control
-        gb_serial = QGroupBox("◆ SERİ PORT KONTROL")
+        # Serial Port Control (Dual Arduino Support)
+        gb_serial = QGroupBox("◆ SERİ PORT KONTROL (X & Y)")
         gb_serial.setObjectName("bolumBaslik")
         vbox_serial = QVBoxLayout(gb_serial)
 
-        # Port Selection
-        serial_port_layout = QHBoxLayout()
-        serial_port_layout.addWidget(QLabel("Port:"))
-        self.serial_port_combo = QComboBox()
-        self.serial_port_combo.addItems(self.get_available_serial_ports())
-        self.serial_port_name = self.serial_port_combo.currentText() # Initialize with current selection
-        self.serial_port_combo.currentIndexChanged.connect(self._serial_port_selected)
-        serial_port_layout.addWidget(self.serial_port_combo)
-        vbox_serial.addLayout(serial_port_layout)
+        # X-Axis Port Selection
+        serial_port_x_layout = QHBoxLayout()
+        serial_port_x_layout.addWidget(QLabel("X-Port (Pan):"))
+        self.serial_port_combo_x = QComboBox()
+        self.serial_port_combo_x.addItems(self.get_available_serial_ports())
+        self.serial_port_name_x = self.serial_port_combo_x.currentText()
+        self.serial_port_combo_x.currentIndexChanged.connect(self._serial_port_selected_x)
+        serial_port_x_layout.addWidget(self.serial_port_combo_x)
+        vbox_serial.addLayout(serial_port_x_layout)
+
+        # Y-Axis Port Selection
+        serial_port_y_layout = QHBoxLayout()
+        serial_port_y_layout.addWidget(QLabel("Y-Port (Tilt):"))
+        self.serial_port_combo_y = QComboBox()
+        self.serial_port_combo_y.addItems(self.get_available_serial_ports())
+        self.serial_port_name_y = self.serial_port_combo_y.currentText()
+        self.serial_port_combo_y.currentIndexChanged.connect(self._serial_port_selected_y)
+        serial_port_y_layout.addWidget(self.serial_port_combo_y)
+        vbox_serial.addLayout(serial_port_y_layout)
 
         # Baud Rate
         baud_rate_layout = QHBoxLayout()
-        baud_rate_layout.addWidget(QLabel("Baud:"))
+        baud_rate_layout.addWidget(QLabel("Baud Rate:"))
         self.baud_rate_spinbox = QSpinBox()
-        self.baud_rate_spinbox.setRange(9600, 115200) # Common baud rates
+        self.baud_rate_spinbox.setRange(9600, 115200)
         self.baud_rate_spinbox.setValue(self.serial_baud_rate)
         self.baud_rate_spinbox.valueChanged.connect(self._baud_rate_changed)
         baud_rate_layout.addWidget(self.baud_rate_spinbox)
@@ -2465,15 +2437,15 @@ class AnaEkran(QMainWindow):
 
         # Connect/Disconnect Buttons
         serial_btn_layout = QHBoxLayout()
-        self.btn_serial_connect = QPushButton("🔌 BAĞLAN")
+        self.btn_serial_connect = QPushButton("🔌 BAĞLAN (HEPSİ)")
         self.btn_serial_connect.setObjectName("kontrolBtn")
         self.btn_serial_connect.pressed.connect(self._connect_serial)
         serial_btn_layout.addWidget(self.btn_serial_connect)
 
-        self.btn_serial_disconnect = QPushButton("🚫 KES")
+        self.btn_serial_disconnect = QPushButton("🚫 BAĞLANTIYI KES")
         self.btn_serial_disconnect.setObjectName("kontrolBtn")
         self.btn_serial_disconnect.pressed.connect(self._disconnect_serial)
-        self.btn_serial_disconnect.setEnabled(False) # Initially disabled
+        self.btn_serial_disconnect.setEnabled(False)
         serial_btn_layout.addWidget(self.btn_serial_disconnect)
         vbox_serial.addLayout(serial_btn_layout)
 
@@ -2809,14 +2781,18 @@ class AnaEkran(QMainWindow):
             en_yakin.yok_olma_sayaci = 45  # Animasyon süresi
             self.durum.imha_sayisi += 1
 
-        # Seri port açıksa "ateş" komutu gönder
-        if self.serial_port and self.serial_port.is_open:
+        # Seri port açıksa "ateş" komutu gönder (Her iki Arduino'ya da bildir)
+        fire_cmd = b"F-1\n"
+        if self.serial_port_x and self.serial_port_x.is_open:
             try:
-                self.serial_port.write(b"F-1\n") # "Fire" command
-                print("Sent: F-1") # For debugging
-            except serial.SerialException as e:
-                print(f"Seri porta yazma hatası: {e}")
-                self._disconnect_serial() # Disconnect on error
+                self.serial_port_x.write(fire_cmd)
+                print("[X] Sent: F-1")
+            except serial.SerialException: pass
+        if self.serial_port_y and self.serial_port_y.is_open:
+            try:
+                self.serial_port_y.write(fire_cmd)
+                print("[Y] Sent: F-1")
+            except serial.SerialException: pass
 
     def _sifirla(self):
         self.durum.imha_sayisi = 0
@@ -2833,14 +2809,6 @@ class AnaEkran(QMainWindow):
     def _kamera_secildi(self, idx):
         self._kamera_idx = idx
         self._kamera_ac(idx)
-
-    def _algilama_modu_degisti(self, idx):
-        """Algılama modunu değiştir (HSV / YOLO / Hibrit)."""
-        modlar = list(AlgilamaModu)
-        if idx < len(modlar):
-            self.algilama_modu = modlar[idx]
-            self.algilayici.mod = self.algilama_modu
-            print(f"[MOD] Algılama modu: {self.algilama_modu.value}")
 
     def _yolo_guven_degisti(self, v):
         """YOLO güven eşiğini güncelle."""
@@ -2900,35 +2868,55 @@ class AnaEkran(QMainWindow):
         else:
             super().keyPressEvent(event)
     # ══════════════════ SERİ PORT OLAYLARI ══════════════════
-    def _serial_port_selected(self, index):
-        self.serial_port_name = self.serial_port_combo.currentText()
+    def _serial_port_selected_x(self, index):
+        self.serial_port_name_x = self.serial_port_combo_x.currentText()
+        
+    def _serial_port_selected_y(self, index):
+        self.serial_port_name_y = self.serial_port_combo_y.currentText()
+
     def _baud_rate_changed(self, value):
         self.serial_baud_rate = value
+
     def _connect_serial(self):
-        if not self.serial_port_name:
-            print("Seri port seçili değil.")
-            return
-        try:
-            self.serial_port = serial.Serial(
-                self.serial_port_name, self.serial_baud_rate, timeout=1)
-            print(f"Seri port {self.serial_port_name} {self.serial_baud_rate} baud ile bağlandı.")
+        # Connect X Port
+        if self.serial_port_name_x:
+            try:
+                self.serial_port_x = serial.Serial(
+                    self.serial_port_name_x, self.serial_baud_rate, timeout=1)
+                print(f"[X-EKSENİ] {self.serial_port_name_x} bağlandı.")
+            except serial.SerialException as e:
+                print(f"[HATA] X-Ekseni bağlanılamadı: {e}")
+
+        # Connect Y Port
+        if self.serial_port_name_y:
+            try:
+                self.serial_port_y = serial.Serial(
+                    self.serial_port_name_y, self.serial_baud_rate, timeout=1)
+                print(f"[Y-EKSENİ] {self.serial_port_name_y} bağlandı.")
+            except serial.SerialException as e:
+                print(f"[HATA] Y-Ekseni bağlanılamadı: {e}")
+
+        if self.serial_port_x or self.serial_port_y:
             self.btn_serial_connect.setEnabled(False)
             self.btn_serial_disconnect.setEnabled(True)
-            self.serial_port_combo.setEnabled(False)
+            self.serial_port_combo_x.setEnabled(False)
+            self.serial_port_combo_y.setEnabled(False)
             self.baud_rate_spinbox.setEnabled(False)
-        except serial.SerialException as e:
-            print(f"Seri porta bağlanılamadı: {e}")
+
     def _disconnect_serial(self):
-        if self.serial_port and self.serial_port.is_open:
-            self.serial_port.close()
-            self.serial_port = None
-            print("Seri port bağlantısı kesildi.")
-            self.btn_serial_connect.setEnabled(True)
-            self.btn_serial_disconnect.setEnabled(False)
-            self.serial_port_combo.setEnabled(True)
-            self.baud_rate_spinbox.setEnabled(True)
-        else:
-            print("Seri port zaten bağlı değil.")
+        if self.serial_port_x and self.serial_port_x.is_open:
+            self.serial_port_x.close()
+            self.serial_port_x = None
+        if self.serial_port_y and self.serial_port_y.is_open:
+            self.serial_port_y.close()
+            self.serial_port_y = None
+        
+        print("Seri port bağlantıları kesildi.")
+        self.btn_serial_connect.setEnabled(True)
+        self.btn_serial_disconnect.setEnabled(False)
+        self.serial_port_combo_x.setEnabled(True)
+        self.serial_port_combo_y.setEnabled(True)
+        self.baud_rate_spinbox.setEnabled(True)
     # ══════════════════ ANA DÖNGÜ ══════════════════
     def _guncelle(self):
         simdi = time.time()
@@ -2969,6 +2957,7 @@ class AnaEkran(QMainWindow):
 
         # ── PID ile hedef değiştiğinde sıfırla ──
         kilitli_id = oncelikli_hedef.id if oncelikli_hedef else None
+        self.goruntu._kilitli_id = kilitli_id
         if kilitli_id != self._onceki_kilitli_id:
             self.pid_pan.sifirla()
             self.pid_tilt.sifirla()
@@ -3102,19 +3091,25 @@ class AnaEkran(QMainWindow):
                 "padding: 4px; border: 1px solid rgba(255,0,0,0.3); "
                 "border-radius: 3px;")
 
-        # ── Seri port gönderimi (PID çıkışı ile) ──
-        if self.serial_port and self.serial_port.is_open:
-            if simdi - self._son_seri_gonderim >= self._SERI_MIN_ARALIK:
-                try:
-                    if self.seri_modu == SeriModu.DELTA:
-                        # PID çıkışını delta olarak gönder (daha akıcı hareket)
-                        command = f"dx-{pid_out_x:.0f}, dy-{pid_out_y:.0f}\n"
-                    else:
-                        command = f"p-{target_tilt:.1f}, y-{target_pan:.1f}\n"
-                    self.serial_port.write(command.encode('utf-8'))
-                    self._son_seri_gonderim = simdi
-                except serial.SerialException:
-                    self._disconnect_serial()
+        # ── Seri port gönderimi (Eksenler Düzeltildi: X=Pan, Y=Tilt) ──
+        if simdi - self._son_seri_gonderim >= self._SERI_MIN_ARALIK:
+            try:
+                # X ÇİPİ (X-Axis Chip) -> x- (Pan/Yaw) Verisi Gönderimi
+                if self.serial_port_x and self.serial_port_x.is_open:
+                    cmd_x = f"x-{target_pan:.1f}\n"
+                    self.serial_port_x.write(cmd_x.encode('utf-8'))
+                    print(f"[X-PAN] Sent: {cmd_x.strip()}")
+
+                # Y ÇİPİ (Y-Axis Chip) -> y- (Tilt/Pitch) Verisi Gönderimi
+                if self.serial_port_y and self.serial_port_y.is_open:
+                    cmd_y = f"y-{target_tilt:.1f}\n"
+                    self.serial_port_y.write(cmd_y.encode('utf-8'))
+                    print(f"[Y-TILT] Sent: {cmd_y.strip()}")
+                
+                self._son_seri_gonderim = simdi
+            except serial.SerialException:
+                # Herhangi bir hata durumunda bağlantıları kes
+                self._disconnect_serial()
 
         # ── Performans Log ──
         self.perf_log.kaydet(
@@ -3124,7 +3119,7 @@ class AnaEkran(QMainWindow):
             kilitli_id=kilitli_id,
             delta_x=delta_x, delta_y=delta_y,
             servo_pan=target_pan, servo_tilt=target_tilt,
-            algilama_modu=self.algilama_modu.value,
+            algilama_modu="Hibrit",
             ates_hazir=self._ates_hazir,
             oncelik_puani=oncelikli_hedef.oncelik_puani if oncelikli_hedef else 0.0,
         )
@@ -3170,3 +3165,14 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
+'''
+#===============DEVELOPER DIPNOT=============================#
+ 1-kodun bazı noktalarında "servo" ile ilgili noktalar yazmasına rağmen ana sistemin step motorlar üzerinden hareket etmesi bir sorun teşkil etmemiştir.
+
+ 2-Bu 1. adımda belirtilen step-servo uyuşmazlık durumunu geliştiricilerimiz servoya verilecek serial port 9600 baud üzerinden gönderilen açı verisini hesaplayarak
+ step motorun kullanabileceği step bilgisine dönüştürmüştür /ardu klasöründe arduino ide içerisinde kodlanmış .ino uzantılı C++ kodlarını bulabilirsini
+ 
+ '''
