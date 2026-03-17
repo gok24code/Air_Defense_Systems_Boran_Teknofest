@@ -1361,20 +1361,18 @@ class KameraGorunumu(QWidget):
 
             # Animasyonlu köşe kilidi — Lock Strength Göz Önüne Alan
             faz = (self._tik * 0.05 + hedef.id) % 1.0
-            nabiz = 1.0 + 0.1 * math.sin(faz * math.pi * 2)
-
             kalinlik = 3.0 if kilitli else 2.0
 
             if self.kamera_modu:
-                sol  = int(bx - bw * 0.55 * nabiz)
-                ust  = int(by - bhv * 0.55 * nabiz)
-                sag  = int(bx + bw * 0.55 * nabiz)
-                alt  = int(by + bhv * 0.55 * nabiz)
-                kenar = int(min(bw, bhv) * 0.35 * nabiz)
+                sol  = int(bx - bw * 0.55)
+                ust  = int(by - bhv * 0.55)
+                sag  = int(bx + bw * 0.55)
+                alt  = int(by + bhv * 0.55)
+                kenar = int(min(bw, bhv) * 0.35)
             else:
-                yr = int((max(bw, bhv) / 2 + 14) * nabiz)
+                yr = int((max(bw, bhv) / 2 + 14))
                 sol, ust, sag, alt = bx - yr, by - yr, bx + yr, by + yr
-                kenar = int(12 * nabiz)
+                kenar = int(12)
 
             # Kilitli hedef: altın sarısı çerçeve (Balon bulunduysa Yeşil)
             cizim_renk = renk
