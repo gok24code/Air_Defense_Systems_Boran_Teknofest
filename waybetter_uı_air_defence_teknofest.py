@@ -2964,7 +2964,7 @@ class AnaEkran(QMainWindow):
             self._merkez_giris_zamani = None
             self._ates_hazir = False
             self._onceki_kilitli_id = kilitli_id
-
+            self. ates_durum_lbl.setText("🎯 ATEŞ: HAZIR DEĞİL")
         # ── Delta hata hesapla + Frame Boundary Check ──
         delta_x, delta_y = 0.0, 0.0
         pid_out_x, pid_out_y = 0.0, 0.0
