@@ -34,8 +34,16 @@ class KameraWorker(QThread):
         self.wait()
 
     def run(self):
-        # Windows'ta DSHOW daha stabil
-        cap = cv2.VideoCapture(self.idx, cv2.CAP_DSHOW)
+        import sys, time
+
+        # Linux'ta CAP_DSHOW yok — platforma göre backend seç
+        if sys.platform == "win32":
+            cap = cv2.VideoCapture(self.idx, cv2.CAP_DSHOW)
+        else:
+            # Linux: detect() sonrası V4L2 buffer serbest bırakılması için bekle
+            time.sleep(0.5)
+            cap = cv2.VideoCapture(self.idx, cv2.CAP_V4L2)
+
         if not cap.isOpened():
             cap = cv2.VideoCapture(self.idx)
         if not cap.isOpened():

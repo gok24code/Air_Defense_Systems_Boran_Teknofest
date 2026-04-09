@@ -93,7 +93,7 @@ class HSVAyarPaneli(QWidget):
         ana.addWidget(g1)
 
         # Kırmızı Aralık 2
-        g2 = QGroupBox("KIRMIZI ARALIK 2 (H ≈ 170°)"); g2.setStyleSheet(kirmizi_style)
+        g2 = QGroupBox("KIRMIZI ARALIK 2 (H ≈ 165-180°)"); g2.setStyleSheet(kirmizi_style)
         y2 = QGridLayout(g2); y2.setSpacing(3)
         for i, (n, mi, ma, v) in enumerate([
             ("H2 Min",0,180,a.h2_min),("H2 Max",0,180,a.h2_max),
@@ -150,14 +150,15 @@ class HSVAyarPaneli(QWidget):
 
     def _varsayilan(self):
         a = self.ayarlar
-        a.h1_min,a.h1_max = 0,30;   a.s1_min,a.s1_max = 155,255; a.v1_min,a.v1_max = 160,255
-        a.h2_min,a.h2_max = 111,180; a.s2_min,a.s2_max = 110,255; a.v2_min,a.v2_max = 140,255
+        # Tuğla kırmızısı baz alınarak ölçülen değerler
+        a.h1_min,a.h1_max = 0,15;   a.s1_min,a.s1_max = 180,255; a.v1_min,a.v1_max = 50,180
+        a.h2_min,a.h2_max = 165,180; a.s2_min,a.s2_max = 180,255; a.v2_min,a.v2_max = 50,180
         a.cekirdek_boyut = 5; a.min_alan = 800
         sl = self._sliderlar
         for key, val in [
-            ("H1 Min",0),("H1 Max",30),("S1 Min",155),("S1 Max",255),
-            ("V1 Min",160),("V1 Max",255),("H2 Min",111),("H2 Max",180),
-            ("S2 Min",110),("S2 Max",255),("V2 Min",140),("V2 Max",255),
+            ("H1 Min",0),("H1 Max",15),("S1 Min",180),("S1 Max",255),
+            ("V1 Min",50),("V1 Max",180),("H2 Min",165),("H2 Max",180),
+            ("S2 Min",180),("S2 Max",255),("V2 Min",50),("V2 Max",180),
             ("Çekirdek",5),("Min Alan",800),
         ]: sl[key].setValue(val)
         a.invalidate()

@@ -112,15 +112,26 @@ class AnaEkran(QMainWindow):
 
     @staticmethod
     def _detect_available_cameras(max_cameras=5):
+        import sys, time
         found = []
         for idx in range(max_cameras):
             try:
-                cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+                # Platforma göre backend seç
+                if sys.platform == "win32":
+                    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+                else:
+                    cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
+
                 if not cap.isOpened():
                     cap = cv2.VideoCapture(idx)
+
                 if cap.isOpened():
                     ret, frame = cap.read()
                     cap.release()
+                    # Linux'ta V4L2 buffer'ın serbest kalması için bekle
+                    # Yoksa hemen ardından açılan Worker "Bad file descriptor" alır
+                    if sys.platform != "win32":
+                        time.sleep(0.3)
                     if ret:
                         found.append(idx)
                         print(f"[KAMERA] {idx} tespit edildi — {frame.shape}")
@@ -131,9 +142,14 @@ class AnaEkran(QMainWindow):
         return found
 
     def _kamera_ac(self, idx: int):
+        import sys, time
         if self.kamera_worker is not None:
             self.kamera_worker.stop()
             self.kamera_worker = None
+            # Worker kapandıktan sonra V4L2 buffer serbest bırakılsın
+            if sys.platform != "win32":
+                time.sleep(0.4)
+
         if idx >= len(self._available_cameras):
             self.kamera_modu = False; return
         real_idx = self._available_cameras[idx]
@@ -235,6 +251,11 @@ class AnaEkran(QMainWindow):
             yl.setStyleSheet("color:#00FF66;font-weight:bold;")
         self.yolo_durum_lbl = yl; sag.addWidget(yl)
 
+        self.chk_hsv_sadece = QCheckBox("HSV Sadece Mod (Kırmızı)")
+        self.chk_hsv_sadece.setChecked(False)
+        self.chk_hsv_sadece.stateChanged.connect(self._hsv_sadece_degisti)
+        sag.addWidget(self.chk_hsv_sadece)
+
         # PID Ayarları
         gb_pid = QGroupBox("◆ PID SERVO KONTROL")
         gb_pid.setStyleSheet("QGroupBox{color:#FFAA00;font-weight:bold;font-size:10px;}")
@@ -335,6 +356,9 @@ class AnaEkran(QMainWindow):
     def _yolo_guven_degisti(self, v):
         self.yolo_guven_lbl.setText(f"{v}%")
         if self.yolo_algilayici: self.yolo_algilayici.guven_esik = v/100.0
+
+    def _hsv_sadece_degisti(self, v):
+        self.algilayici.hsv_sadece_mod = (v == Qt.CheckState.Checked.value)
 
     def _pid_kp_degisti(self, v):
         kp = v/100.0; self.pid_kp_lbl.setText(f"{kp:.2f}")

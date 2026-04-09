@@ -92,6 +92,7 @@ class HibritAlgilayici:
         self.hsv_algilayici = KirmiziAlgilayici(hsv_ayar)
         self.yolo = yolo
         self.renk = renk
+        self.hsv_sadece_mod = False  # True → sadece HSV kırmızı, YOLO atla
 
     @property
     def debug_aktif(self): return self.hsv_algilayici.debug_aktif
@@ -105,6 +106,10 @@ class HibritAlgilayici:
     def son_konturlar(self): return self.hsv_algilayici.son_konturlar
 
     def algila(self, kare: np.ndarray, uzak_nesneler=False) -> List[Tuple]:
+        # HSV-sadece mod: YOLO atla, tüm karede kırmızı HSV ara
+        if self.hsv_sadece_mod:
+            return self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
+
         final = []
         yolo_sonuclar = self.yolo.algila(kare) if (self.yolo and self.yolo.hazir) else []
 
