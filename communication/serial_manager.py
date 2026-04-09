@@ -28,8 +28,10 @@ class ArduinoSeriManager:
     """
 
     # ── Protokol ayarları ──
-    MIN_GONDERIM_ARALIGI = 0.05   # 50 ms → 20 Hz (Arduino'yu ezmez)
-    VARSAYILAN_BAUD      = 9600
+    # 115200 baud: 8-bayt komut = 0.7 ms (9600'de 8.3 ms idi)
+    # 20 ms aralık (50 Hz): Arduino son komutu buffer'dan çeker, eskiler çöpe gider
+    MIN_GONDERIM_ARALIGI = 0.020  # 20 ms → 50 Hz
+    VARSAYILAN_BAUD      = 115200
 
     def __init__(self):
         self.port_x: Optional[serial.Serial] = None   # Pan  (yatay)

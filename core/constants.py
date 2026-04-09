@@ -17,14 +17,19 @@ SERVO_TILT_MIN = -30.0
 SERVO_TILT_MAX = 30.0
 
 # ── PID Varsayılan Değerler ──
-PID_KP = 0.65
-PID_KI = 0.02
-PID_KD = 0.35
+# Giriş normalize edilmiş (±1.0) → çıkış derece/kare (hız kontrolcüsü)
+# Kp=18: tam ekran hata → 18°/kare hareket
+# Ki=0.4: kalıcı ofseti yavaşça düzelt
+# Kd=2.5: hızlı değişimleri sönümle
+PID_KP = 18.0
+PID_KI = 0.4
+PID_KD = 2.5
 
 # ── Ateş Doğrulama ──
 ATES_OLU_BOLGE      = 15       # piksel — ölü bölge yarıçapı
 ATES_BEKLEME_SURESI = 0.3      # saniye — merkezde kalma süresi
-SERVO_SMOOTH_RATIO  = 0.15     # Lerp oranı
+SERVO_SMOOTH_RATIO  = 0.15     # Geriye uyumluluk için tutuldu (artık kullanılmıyor)
+SERVO_PIX_DEADZONE  = 12       # piksel — bu eşiğin altındaki hata yoksayılır
 TRAIL_DECAY_RATE    = 0.92
 EMA_ALPHA           = 0.5
 

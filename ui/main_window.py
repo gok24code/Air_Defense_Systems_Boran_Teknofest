@@ -22,6 +22,7 @@ from core.constants import (
     SERVO_PAN_MIN, SERVO_PAN_MAX, SERVO_TILT_MIN, SERVO_TILT_MAX,
     PID_KP, PID_KI, PID_KD,
     ATES_OLU_BOLGE, ATES_BEKLEME_SURESI, SERVO_SMOOTH_RATIO,
+    SERVO_PIX_DEADZONE,
 )
 from core.models import Hedef
 from detection.hsv_detector import HSVAyarlari, RenkDogrulayici
@@ -261,18 +262,21 @@ class AnaEkran(QMainWindow):
         gb_pid.setStyleSheet("QGroupBox{color:#FFAA00;font-weight:bold;font-size:10px;}")
         pid_yer = QGridLayout(gb_pid); pid_yer.setSpacing(3)
         self.pid_kp_slider = QSlider(Qt.Orientation.Horizontal)
-        self.pid_kp_slider.setRange(1, 200); self.pid_kp_slider.setValue(int(PID_KP*100))
-        self.pid_kp_lbl = QLabel(f"{PID_KP:.2f}"); self.pid_kp_lbl.setFixedWidth(35)
+        # Kp aralığı: 0.01–50.0 (normalize giriş için, eski 0–2 aralığı yetersizdi)
+        self.pid_kp_slider.setRange(1, 5000); self.pid_kp_slider.setValue(int(PID_KP*100))
+        self.pid_kp_lbl = QLabel(f"{PID_KP:.2f}"); self.pid_kp_lbl.setFixedWidth(40)
         self.pid_kp_slider.valueChanged.connect(self._pid_kp_degisti)
         pid_yer.addWidget(QLabel("Kp"),0,0); pid_yer.addWidget(self.pid_kp_slider,0,1); pid_yer.addWidget(self.pid_kp_lbl,0,2)
         self.pid_ki_slider = QSlider(Qt.Orientation.Horizontal)
-        self.pid_ki_slider.setRange(0, 100); self.pid_ki_slider.setValue(int(PID_KI*1000))
-        self.pid_ki_lbl = QLabel(f"{PID_KI:.3f}"); self.pid_ki_lbl.setFixedWidth(35)
+        # Ki aralığı: 0–2.0
+        self.pid_ki_slider.setRange(0, 2000); self.pid_ki_slider.setValue(int(PID_KI*1000))
+        self.pid_ki_lbl = QLabel(f"{PID_KI:.3f}"); self.pid_ki_lbl.setFixedWidth(40)
         self.pid_ki_slider.valueChanged.connect(self._pid_ki_degisti)
         pid_yer.addWidget(QLabel("Ki"),1,0); pid_yer.addWidget(self.pid_ki_slider,1,1); pid_yer.addWidget(self.pid_ki_lbl,1,2)
         self.pid_kd_slider = QSlider(Qt.Orientation.Horizontal)
-        self.pid_kd_slider.setRange(0, 100); self.pid_kd_slider.setValue(int(PID_KD*100))
-        self.pid_kd_lbl = QLabel(f"{PID_KD:.2f}"); self.pid_kd_lbl.setFixedWidth(35)
+        # Kd aralığı: 0–10.0
+        self.pid_kd_slider.setRange(0, 1000); self.pid_kd_slider.setValue(int(PID_KD*100))
+        self.pid_kd_lbl = QLabel(f"{PID_KD:.2f}"); self.pid_kd_lbl.setFixedWidth(40)
         self.pid_kd_slider.valueChanged.connect(self._pid_kd_degisti)
         pid_yer.addWidget(QLabel("Kd"),2,0); pid_yer.addWidget(self.pid_kd_slider,2,1); pid_yer.addWidget(self.pid_kd_lbl,2,2)
         sag.addWidget(gb_pid)
@@ -312,7 +316,7 @@ class AnaEkran(QMainWindow):
 
         blay = QHBoxLayout(); blay.addWidget(QLabel("Baud Rate:"))
         self.baud_spin = QSpinBox(); self.baud_spin.setRange(9600, 115200)
-        self.baud_spin.setValue(9600); blay.addWidget(self.baud_spin); vb.addLayout(blay)
+        self.baud_spin.setValue(115200); blay.addWidget(self.baud_spin); vb.addLayout(blay)
 
         btnlay = QHBoxLayout()
         self.btn_baglan = QPushButton("🔌 BAĞLAN"); self.btn_baglan.setObjectName("kontrolBtn")
@@ -469,7 +473,7 @@ class AnaEkran(QMainWindow):
             self._onceki_kilitli_id = kilitli_id
             self.ates_durum_lbl.setText("🎯 ATEŞ: HAZIR DEĞİL")
 
-        # ── Delta & PID ──
+        # ── Delta (Piksel Hatası) ──
         delta_x = delta_y = 0.0
         frame_edge_risk   = 0.0
         frame_w = self.goruntu._kare.width()  if (self.kamera_modu and self.goruntu._kare) else 1280
@@ -496,37 +500,53 @@ class AnaEkran(QMainWindow):
                 onleme_x = frame_w/2.0 + delta_x
                 onleme_y = frame_h/2.0 - delta_y
 
+        # ── PID Kontrol: Deadzone + Normalize + Yakınlık Tabanlı Yavaşlama ──
+        if oncelikli_hedef:
             lock_str = self.takip._lock_ozellikleri.get(oncelikli_hedef.id, 0.0)
-            self.pid_pan.hesapla(delta_x)
-            self.pid_tilt.hesapla(delta_y)
+
+            # Piksel uzayında ölü bölge: deadzone içindeyse hareketi sıfırla
+            # Küçük salınımları PID'e sokmadan önce yoksay → hunting önlenir
+            eff_dx = 0.0 if abs(delta_x) < SERVO_PIX_DEADZONE else delta_x
+            eff_dy = 0.0 if abs(delta_y) < SERVO_PIX_DEADZONE else delta_y
+
+            # Normalize et: ±1.0 (ekran boyutundan bağımsız, tüm kamera çözünürlüklerinde aynı davranış)
+            # Yakınlık tabanlı yavaşlama bu normalizasyon sayesinde otomatik çalışır:
+            # küçük norm_x → küçük PID çıkışı → yavaş hareket (merkeze yakınken)
+            norm_x = eff_dx / max(frame_w / 2.0, 1.0)
+            norm_y = eff_dy / max(frame_h / 2.0, 1.0)
+
+            # Güçlü kilit varsa integral sızdır (anti-windup)
             if lock_str > 0.6:
                 self.pid_pan._integral  *= 0.95
                 self.pid_tilt._integral *= 0.95
 
-        # ── Servo Açı ──
-        if oncelikli_hedef:
-            target_pan  = self.takip._px_aci(onleme_x, self.azimut, self.gov, frame_w)
-            target_tilt = self.takip._px_yukselti(onleme_y, frame_h)
+            # PID: normalize hata (±1) → bu karede hareket edilecek derece
+            # Kp=18: tam ekran hata → 18°/kare; 12px hata (norm≈0.02) → 0.36°/kare
+            delta_pan  = self.pid_pan.hesapla(norm_x)
+            delta_tilt = self.pid_tilt.hesapla(norm_y)
+
+            # Servo pozisyonunu artımlı güncelle (PID hız kontrolcüsü olarak çalışır)
+            target_pan  = self.durum.servo_pan  + delta_pan
+            target_tilt = self.durum.servo_tilt + delta_tilt
+
+            # Kenara yakın hızlı hedef: geometrik hedefle ağırlıklı karıştır
+            if frame_edge_risk > 0.5:
+                geo_pan  = self.takip._px_aci(onleme_x, self.azimut, self.gov, frame_w)
+                geo_tilt = self.takip._px_yukselti(onleme_y, frame_h)
+                w = frame_edge_risk * 0.5
+                target_pan  = target_pan  * (1.0 - w) + geo_pan  * w
+                target_tilt = target_tilt * (1.0 - w) + geo_tilt * w
         else:
-            target_pan  = self.azimut
-            target_tilt = 0.0
+            # Hedef yok — mevcut pozisyonu koru, motor olduğu yerde sabit kalsın
+            target_pan  = self.durum.servo_pan
+            target_tilt = self.durum.servo_tilt
 
         target_pan  = max(SERVO_PAN_MIN,  min(SERVO_PAN_MAX,  target_pan))
         target_tilt = max(SERVO_TILT_MIN, min(SERVO_TILT_MAX, target_tilt))
 
-        # ── Smooth interpolasyon — SADECE hedef varken lerp yap ──
-        # Hedef yokken mevcut pozisyonu KORU.
-        # Önceki kodda hedef olmasa bile her karede "0.0'a doğru lerp" yapılıyordu.
-        # Bu yüzden tilt ekseni sürekli titriyor / kontrolsüz dönüyordu.
-        if oncelikli_hedef:
-            dsr = SERVO_SMOOTH_RATIO
-            ls = self.takip._lock_ozellikleri.get(oncelikli_hedef.id, 0.0)
-            if ls > 0.7:              dsr += 0.13
-            if frame_edge_risk > 0.5: dsr += 0.20
-            dsr = min(0.4, dsr)
-            self.durum.servo_pan  += (target_pan  - self.durum.servo_pan)  * dsr
-            self.durum.servo_tilt += (target_tilt - self.durum.servo_tilt) * dsr
-        # else → pozisyonu değiştirme, motor olduğu yerde sabit kalsın
+        # Servo pozisyonunu kaydet (lerp yok — PID hız kontrolcüsü olarak çalışır)
+        self.durum.servo_pan  = target_pan
+        self.durum.servo_tilt = target_tilt
 
         # ── Ateş Doğrulama ──
         if oncelikli_hedef and self.kamera_modu:
