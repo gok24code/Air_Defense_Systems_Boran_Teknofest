@@ -490,16 +490,19 @@ class AnaEkran(QMainWindow):
         target_pan  = max(SERVO_PAN_MIN,  min(SERVO_PAN_MAX,  target_pan))
         target_tilt = max(SERVO_TILT_MIN, min(SERVO_TILT_MAX, target_tilt))
 
-        # Smooth interpolasyon
-        dsr = SERVO_SMOOTH_RATIO
+        # ── Smooth interpolasyon — SADECE hedef varken lerp yap ──
+        # Hedef yokken mevcut pozisyonu KORU.
+        # Önceki kodda hedef olmasa bile her karede "0.0'a doğru lerp" yapılıyordu.
+        # Bu yüzden tilt ekseni sürekli titriyor / kontrolsüz dönüyordu.
         if oncelikli_hedef:
+            dsr = SERVO_SMOOTH_RATIO
             ls = self.takip._lock_ozellikleri.get(oncelikli_hedef.id, 0.0)
-            if ls > 0.7:           dsr += 0.13
+            if ls > 0.7:              dsr += 0.13
             if frame_edge_risk > 0.5: dsr += 0.20
             dsr = min(0.4, dsr)
-
-        self.durum.servo_pan  += (target_pan  - self.durum.servo_pan)  * dsr
-        self.durum.servo_tilt += (target_tilt - self.durum.servo_tilt) * dsr
+            self.durum.servo_pan  += (target_pan  - self.durum.servo_pan)  * dsr
+            self.durum.servo_tilt += (target_tilt - self.durum.servo_tilt) * dsr
+        # else → pozisyonu değiştirme, motor olduğu yerde sabit kalsın
 
         # ── Ateş Doğrulama ──
         if oncelikli_hedef and self.kamera_modu:
@@ -537,8 +540,18 @@ class AnaEkran(QMainWindow):
                 "color:#FF6666;font-weight:bold;font-size:12px;"
                 "padding:4px;border:1px solid rgba(255,0,0,0.3);border-radius:3px;")
 
-        # ── Seri Port Gönderimi (DÜZELTİLMİŞ protokol) ──
-        self.seri.gonder(self.durum.servo_pan, self.durum.servo_tilt)
+        # ── Seri Port Gönderimi — Sadece değer değiştiyse gönder ──
+        # Ölü bant: 0.3° altındaki değişimleri yoksay → motor titremesi önlenir
+        _OLUBANT = 0.3
+        _son_pan  = getattr(self, '_son_gonderilen_pan',  None)
+        _son_tilt = getattr(self, '_son_gonderilen_tilt', None)
+        pan_degisti  = _son_pan  is None or abs(self.durum.servo_pan  - _son_pan)  > _OLUBANT
+        tilt_degisti = _son_tilt is None or abs(self.durum.servo_tilt - _son_tilt) > _OLUBANT
+
+        if pan_degisti or tilt_degisti:
+            self.seri.gonder(self.durum.servo_pan, self.durum.servo_tilt)
+            self._son_gonderilen_pan  = self.durum.servo_pan
+            self._son_gonderilen_tilt = self.durum.servo_tilt
 
         # ── Performans Log ──
         self.perf_log.kaydet(
