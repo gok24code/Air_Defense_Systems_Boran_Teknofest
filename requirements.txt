@@ -1,26 +1,10 @@
-# ═══════════════════════════════════════════════════════════════
-#  BORAN Hava Savunma Sistemi — Gerekli Kütüphaneler
-# ═══════════════════════════════════════════════════════════════
+# Teknofest Hava Savunma Sistemi — Gereksinimler
+PyQt6>=6.4.0
+opencv-python>=4.8.0
+numpy>=1.24.0
+pyserial>=3.5
 
-# ── Görüntü İşleme ──
-opencv-python>=4.8.0            # Kamera yakalama, HSV dönüşüm, Kalman filtresi
-numpy>=1.24.0                   # Matris/dizi işlemleri
-
-# ── Arayüz (GUI) ──
-PyQt6>=6.5.0                    # Ana arayüz framework'ü
-
-# ── Derin Öğrenme (YOLO + CUDA) ──
-# PyTorch CUDA sürümü gerekli — CPU sürümü YOLO performansını ciddi düşürür
-# Kurulum:  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
-torch>=2.0.0                    # Derin öğrenme backend (CUDA destekli)
-torchvision>=0.15.0             # Görüntü ön-işleme yardımcıları
-ultralytics>=8.0.0              # YOLOv8 nesne algılama kütüphanesi
-
-# ── Donanım Haberleşme ──
-pyserial>=3.5                   # Arduino/ESP32 seri port iletişimi
-
-# ── Web Dashboard ──
-flask>=2.3.0                    # Web API sunucusu
-flask-cors>=4.0.0               # CORS desteği (dashboard HTML çerişinde kullanmak için)
-requests>=2.31.0                # HTTP istekleri (API çağrıları için)
-
+# Opsiyonel (YOLO için):
+# ultralytics>=8.0.0
+# torch>=2.0.0
+# torchvision>=0.15.0
