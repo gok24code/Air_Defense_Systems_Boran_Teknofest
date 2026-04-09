@@ -1,23 +1,3 @@
-/*
-  ═══════════════════════════════════════════════════
-  HAVA SAVUNMA — Y-EKSENİ (TILT) ARDUINO KODU
-  ─────────────────────────────────────────────────
-  PROTOKOL:
-    Tilt : "T+002.3\n"  →  +2.3°
-           "T-012.5\n"  → -12.5°
-    Ateş : "F1\n"
-
-  SORUN GİDERME — Bağlantı yokken motor dönüyordu:
-    SEBEP  : ENABLE pini bağlı değildi (floating)
-    ÇÖZÜM  : ENABLE pinini Arduino D9'a bağla
-
-  BAĞLANTI:
-    STEP   → D5
-    DIR    → D6
-    ENABLE → D9   ← YENİ
-  ═══════════════════════════════════════════════════
-*/
-
 #include <Arduino.h>
 
 // ── Pinler ──

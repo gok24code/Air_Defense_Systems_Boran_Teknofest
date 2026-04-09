@@ -1,25 +1,3 @@
-/*
-  ═══════════════════════════════════════════════════
-  HAVA SAVUNMA — X-EKSENİ (PAN) ARDUINO KODU
-  ─────────────────────────────────────────────────
-  PROTOKOL:
-    Pan  : "P067.5\n"   → 67.5°
-    Ateş : "F1\n"
-
-  SORUN GİDERME — Bağlantı yokken motor dönüyordu:
-    SEBEP  : ENABLE pini bağlı değildi (floating)
-             → Sürücü rastgele aktif oluyordu
-    ÇÖZÜM  : ENABLE pinini Arduino D8'e bağla
-             → Sadece komut gelince motoru aktif et
-             → Komut bitti → 500ms sonra motoru kapat (bobin ısınmaz)
-
-  BAĞLANTI:
-    STEP  → D3
-    DIR   → D4
-    ENABLE → D8   ← YENİ (sürücüde ENABLE veya ENA pini)
-  ═══════════════════════════════════════════════════
-*/
-
 #include <Arduino.h>
 
 // ── Pinler ──
