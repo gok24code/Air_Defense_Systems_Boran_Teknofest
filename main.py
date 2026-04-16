@@ -8,35 +8,41 @@ Modüler yapı:
     ui/             → Tüm Qt widget'ları
     utils/          → Simülasyon, performans log
 """
+import os
 import sys
+import importlib.util
+import site
+from pathlib import Path
 
-# Windows CUDA DLL düzeltmesi (PyQt6'dan ÖNCE)
+# Windows CUDA DLL düzeltmesi — PyQt6 yüklenmeden önce çalışması gerekir
 if sys.platform == "win32":
-    import os
-    from pathlib import Path
-    import importlib.util, site, ctypes
-    dirs = []
+    _dirs = []
     try:
-        spec = importlib.util.find_spec("torch")
-        if spec and spec.origin:
-            dirs.append(Path(spec.origin).parent / "lib")
-    except Exception: pass
-    for sp in getattr(site, "getsitepackages", lambda: [])():
-        dirs.append(Path(sp) / "torch" / "lib")
-    for d in dirs:
-        if d.is_dir():
+        _spec = importlib.util.find_spec("torch")
+        if _spec and _spec.origin:
+            _dirs.append(Path(_spec.origin).parent / "lib")
+    except (ImportError, ValueError):
+        pass
+    for _sp in getattr(site, "getsitepackages", lambda: [])():
+        _dirs.append(Path(_sp) / "torch" / "lib")
+    for _d in _dirs:
+        if _d.is_dir():
             if hasattr(os, "add_dll_directory"):
-                try: os.add_dll_directory(str(d))
-                except OSError: pass
-            if str(d) not in os.environ.get("PATH", ""):
-                os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
+                try:
+                    os.add_dll_directory(str(_d))
+                except OSError:
+                    pass
+            if str(_d) not in os.environ.get("PATH", ""):
+                os.environ["PATH"] = str(_d) + os.pathsep + os.environ.get("PATH", "")
 
-from PyQt6.QtWidgets import QApplication
-from PyQt6.QtGui import QIcon
-from ui.main_window import AnaEkran
+# PyQt6 ve uygulama modülleri DLL düzeltmesinden sonra import edilmeli
+# pylint: disable=wrong-import-position
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+from ui.main_window import AnaEkran  # noqa: E402
 
 
 def main():
+    """Uygulamayı başlatır ve ana pencereyi tam ekran açar."""
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     pencere = AnaEkran()

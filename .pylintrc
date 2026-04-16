@@ -1,0 +1,19 @@
+[MASTER]
+# Proje kök dizinini Python yoluna ekle (ui.main_window gibi modülleri bulmak için)
+init-hook='import sys; sys.path.insert(0, ".")'
+
+# PyQt6 C uzantısı olduğundan Pylint'in doğrudan yükleyip incelemesine izin ver
+extension-pkg-allow-list=PyQt6
+
+[MESSAGES CONTROL]
+# Proje genelinde devre dışı bırakılan uyarılar
+disable=
+    missing-module-docstring,
+    too-few-public-methods
+
+[FORMAT]
+max-line-length=120
+
+[DESIGN]
+max-args=10
+max-attributes=15
