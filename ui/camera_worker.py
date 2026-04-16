@@ -2,8 +2,11 @@
 Kamera okuma ve görüntü işleme — ayrı QThread.
 Ana arayüzü bloke etmeden 60 FPS hedefler.
 """
-import cv2
+import sys
+import time
 from typing import Optional
+
+import cv2
 
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QImage
@@ -34,8 +37,6 @@ class KameraWorker(QThread):
         self.wait()
 
     def run(self):
-        import sys, time
-
         # Linux'ta CAP_DSHOW yok — platforma göre backend seç
         if sys.platform == "win32":
             cap = cv2.VideoCapture(self.idx, cv2.CAP_DSHOW)

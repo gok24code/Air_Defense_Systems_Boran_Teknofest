@@ -6,15 +6,15 @@ from typing import List, Optional
 
 from PyQt6.QtCore import Qt, QRectF, QPointF
 from PyQt6.QtGui import (
-    QPainter, QPen, QBrush, QRadialGradient, QLinearGradient,
+    QPainter, QPen, QBrush, QRadialGradient,
     QImage, QPolygonF, QColor,
 )
 from PyQt6.QtWidgets import QWidget, QSizePolicy
 
 from core.constants import (
     COL_BG, COL_CYAN, COL_CYAN_DIM, COL_CYAN_MID,
-    COL_RED, COL_RED_DIM, COL_RED_MID,
-    COL_GREEN, COL_AMBER, COL_BLUE, COL_BLUE_DIM,
+    COL_RED, COL_RED_MID,
+    COL_GREEN, COL_AMBER, COL_BLUE,
     COL_GRID, COL_GRID_MAJOR, COL_TEXT,
     _FONT_MONO_7, _FONT_MONO_8, _FONT_MONO_9B, _FONT_MONO_10, _FONT_MONO_10B,
     MIN_AZIMUT, MAX_AZIMUT, MERKEZ_AZIMUT, VARSAYILAN_GOV,
@@ -47,7 +47,7 @@ class KameraGorunumu(QWidget):
 
     # ── Çizim ──
 
-    def paintEvent(self, event):
+    def paintEvent(self, _event):
         self._tik += 1
         if self._atis_efekti > 0:
             self._atis_efekti -= 1

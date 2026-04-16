@@ -1,8 +1,8 @@
 """
 Veri sınıfları — Hedef ve ilgili yapılar.
 """
-from dataclasses import dataclass, field
-from .constants import MERKEZ_AZIMUT
+from dataclasses import dataclass
+from core.constants import MERKEZ_AZIMUT
 
 
 @dataclass

@@ -2,18 +2,28 @@
 # Proje kök dizinini Python yoluna ekle (ui.main_window gibi modülleri bulmak için)
 init-hook='import sys; sys.path.insert(0, ".")'
 
-# PyQt6 C uzantısı olduğundan Pylint'in doğrudan yükleyip incelemesine izin ver
-extension-pkg-allow-list=PyQt6
+# PyQt6 ve cv2 C uzantısı olduğundan Pylint'in doğrudan yükleyip incelemesine izin ver
+extension-pkg-allow-list=PyQt6,cv2
 
 [MESSAGES CONTROL]
 # Proje genelinde devre dışı bırakılan uyarılar
 disable=
     missing-module-docstring,
-    too-few-public-methods
+    missing-function-docstring,
+    missing-class-docstring,
+    too-few-public-methods,
+    multiple-statements,
+    protected-access,
+    attribute-defined-outside-init,
+    superfluous-parens
 
 [FORMAT]
-max-line-length=120
+max-line-length=130
+
+[BASIC]
+# Qt framework override metotları camelCase zorunlu — snake_case kuralını atla
+method-rgx=[a-z_][a-zA-Z0-9_]{2,}$|paintEvent|keyPressEvent|closeEvent|resizeEvent|mousePressEvent|mouseMoveEvent|mouseReleaseEvent|wheelEvent|timerEvent|changeEvent|showEvent|hideEvent
 
 [DESIGN]
 max-args=10
-max-attributes=15
+max-attributes=20

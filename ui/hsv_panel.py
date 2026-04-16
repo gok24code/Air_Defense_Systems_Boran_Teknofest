@@ -1,9 +1,10 @@
 """
 HSV Ayar Paneli (Dock Widget) + Maske/Kenar/Kontur önizleme widget'ları.
 """
+from typing import Optional
+
 import cv2
 import numpy as np
-from typing import Optional
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPainter, QPen, QImage, QPixmap
@@ -37,7 +38,7 @@ class MaskeOnizleme(QWidget):
         self._pixmap = QPixmap.fromImage(qi)
         self.update()
 
-    def paintEvent(self, event):
+    def paintEvent(self, _event):
         p = QPainter(self)
         p.fillRect(0, 0, self.width(), self.height(), COL_BG)
         if self._pixmap:

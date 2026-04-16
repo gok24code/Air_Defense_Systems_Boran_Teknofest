@@ -4,15 +4,12 @@ Hedef takip sistemi — Kalman filtresi, EMA ve PID kontrolcü.
 import math
 import time
 from collections import deque
-from typing import List, Optional, Tuple, Dict
+from typing import List, Dict
 
 import cv2
 import numpy as np
 
-from core.constants import (
-    EMA_ALPHA, PID_KP, PID_KI, PID_KD,
-    SERVO_PAN_MIN, SERVO_PAN_MAX
-)
+from core.constants import EMA_ALPHA, PID_KP, PID_KI, PID_KD
 from core.models import Hedef
 from detection.hsv_detector import HSVAyarlari
 
@@ -235,7 +232,7 @@ class HedefTakipMotoru:
             ))
         self._oncelik_hesapla(gen, yuk)
 
-    def _oncelik_hesapla(self, gen, yuk):
+    def _oncelik_hesapla(self, _gen, _yuk):
         for h in self.hedefler:
             if not h.tehdit or h.vuruldu:
                 h.oncelik_puani = 0.0; continue

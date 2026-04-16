@@ -12,10 +12,11 @@ NEDEN ESKİ FORMAT ÇALIŞMIYORDU?
 """
 
 import time
+from enum import Enum
+from typing import Optional
+
 import serial
 import serial.tools.list_ports
-from typing import Optional
-from enum import Enum
 
 
 class SeriModu(Enum):

@@ -10,7 +10,7 @@ from typing import List, Optional
 
 import cv2
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QIcon, QImage, QScreen
+from PyQt6.QtGui import QIcon, QImage
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QSlider, QLabel, QPushButton, QDockWidget, QGroupBox, QGridLayout,
@@ -21,7 +21,7 @@ from core.constants import (
     MERKEZ_AZIMUT, VARSAYILAN_GOV,
     SERVO_PAN_MIN, SERVO_PAN_MAX, SERVO_TILT_MIN, SERVO_TILT_MAX,
     PID_KP, PID_KI, PID_KD,
-    ATES_OLU_BOLGE, ATES_BEKLEME_SURESI, SERVO_SMOOTH_RATIO,
+    ATES_OLU_BOLGE, ATES_BEKLEME_SURESI,
     SERVO_PIX_DEADZONE,
 )
 from core.models import Hedef
@@ -113,7 +113,6 @@ class AnaEkran(QMainWindow):
 
     @staticmethod
     def _detect_available_cameras(max_cameras=5):
-        import sys, time
         found = []
         for idx in range(max_cameras):
             try:
@@ -138,12 +137,11 @@ class AnaEkran(QMainWindow):
                         print(f"[KAMERA] {idx} tespit edildi — {frame.shape}")
                 else:
                     cap.release()
-            except Exception as e:
+            except OSError as e:
                 print(f"[KAMERA {idx}] {e}")
         return found
 
     def _kamera_ac(self, idx: int):
-        import sys, time
         if self.kamera_worker is not None:
             self.kamera_worker.stop()
             self.kamera_worker = None
@@ -429,7 +427,10 @@ class AnaEkran(QMainWindow):
         elif k == Qt.Key.Key_R:     self._sifirla()
         elif k == Qt.Key.Key_F5:    self._ekran_goruntusu()
         elif k == Qt.Key.Key_F11:
-            self.showNormal() if self.isFullScreen() else self.showFullScreen()
+            if self.isFullScreen():
+                self.showNormal()
+            else:
+                self.showFullScreen()
         elif k == Qt.Key.Key_H:     self._hsv_toggle()
         elif k == Qt.Key.Key_Q:     self.close()
         else: super().keyPressEvent(event)

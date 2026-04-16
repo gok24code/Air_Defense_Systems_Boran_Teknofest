@@ -2,20 +2,20 @@
 YOLO çoklu model yöneticisi ve Hibrit (YOLO + HSV) algılayıcı.
 """
 import os
-import sys
-import numpy as np
 from pathlib import Path
 from typing import List, Tuple, Optional
+
+import numpy as np
 
 # YOLO koşullu import
 try:
     from ultralytics import YOLO
     YOLO_MEVCUT = True
-except Exception as e:
+except (ImportError, ModuleNotFoundError) as e:
     YOLO_MEVCUT = False
     print(f"[BİLGİ] ultralytics yüklenemedi — sadece HSV modu: {e}")
 
-from .hsv_detector import HSVAyarlari, KirmiziAlgilayici, RenkDogrulayici
+from detection.hsv_detector import HSVAyarlari, KirmiziAlgilayici, RenkDogrulayici
 
 
 class CokluYoloManager:
@@ -40,7 +40,7 @@ class CokluYoloManager:
                 m.fuse()
                 self.modeller.append({"model": m, "ad": pt.stem, "fp16": (cihaz != "cpu")})
                 print(f"[YOLO+] Aktif: {pt.name}")
-            except Exception as e:
+            except (RuntimeError, OSError, ValueError) as e:
                 print(f"[HATA] {pt.name}: {e}")
 
     @property
