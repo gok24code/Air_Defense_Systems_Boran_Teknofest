@@ -73,7 +73,7 @@ class PerformansLog:
     def kaydet(self, fps, hedef_sayisi, tehdit_sayisi, kilitli_id,
                delta_x, delta_y, servo_pan, servo_tilt,
                algilama_modu, ates_hazir, oncelik_puani):
-        if not self.aktif or not self._writer: return
+        if not self.aktif or not self._writer or not self._dosya or self._dosya.closed: return
         try:
             zaman_ms = int((time.time() - self._baslangic) * 1000)
             self._writer.writerow([

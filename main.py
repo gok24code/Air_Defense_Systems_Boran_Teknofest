@@ -8,6 +8,7 @@ Modüler yapı:
     ui/             → Tüm Qt widget'ları
     utils/          → Simülasyon, performans log
 """
+import torch
 import os
 import sys
 import importlib.util
