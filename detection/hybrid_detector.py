@@ -120,9 +120,11 @@ class HibritAlgilayici:
             if y2-y1 < 5 or x2-x1 < 5: continue
             roi = kare[y1:y2, x1:x2]
             balon_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
+            hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh = 0, 0, 0, 0
             if balon_sonuclar:
                 balon = max(balon_sonuclar, key=lambda b: b[4])
                 bbx, bby, bbw, bbh, _, _ = balon
+                hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh = bbx, bby, bbw, bbh
                 target_x = bx + bbx + bbw // 2
                 target_y = by + bby + bbh // 2
                 kilit_tipi = "HASSAS (BALON)"
@@ -134,5 +136,6 @@ class HibritAlgilayici:
                        if self.renk else "bilinmiyor"
             final.append((target_x - bw//2, target_y - bh//2, bw, bh,
                           float(bw*bh), sinif, conf, renk_dur,
-                          f"{model_ad}+{kilit_tipi}", kilit_tipi))
+                          f"{model_ad}+{kilit_tipi}", kilit_tipi, x1, y1, x2, y2,
+                          hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh, x1, y1))
         return final

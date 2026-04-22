@@ -215,6 +215,16 @@ class HedefTakipMotoru:
             self._ema_x[self._id] = float(cx)
             self._ema_y[self._id] = float(cy)
             self._lock_ozellikleri[self._id] = 0.0
+            yolo_x1 = int(t[10]) if len(t) > 10 else 0
+            yolo_y1 = int(t[11]) if len(t) > 11 else 0
+            yolo_x2 = int(t[12]) if len(t) > 12 else 0
+            yolo_y2 = int(t[13]) if len(t) > 13 else 0
+            hsv_bbx = int(t[14]) if len(t) > 14 else 0
+            hsv_bby = int(t[15]) if len(t) > 15 else 0
+            hsv_bbw = int(t[16]) if len(t) > 16 else 0
+            hsv_bbh = int(t[17]) if len(t) > 17 else 0
+            roi_x = int(t[18]) if len(t) > 18 else 0
+            roi_y = int(t[19]) if len(t) > 19 else 0
             self.hedefler.append(Hedef(
                 id=self._id, x=cx, y=cy,
                 genislik=t[2], yukseklik=t[3], alan=t[4],
@@ -229,6 +239,8 @@ class HedefTakipMotoru:
                 kaynak=t[8] if len(t) > 8 else "hsv",
                 kilit_tipi=t[9] if len(t) > 9 else "",
                 filtered_x=float(cx), filtered_y=float(cy),
+                yolo_x1=yolo_x1, yolo_y1=yolo_y1, yolo_x2=yolo_x2, yolo_y2=yolo_y2,
+                hsv_box_x=roi_x+hsv_bbx, hsv_box_y=roi_y+hsv_bby, hsv_box_w=hsv_bbw, hsv_box_h=hsv_bbh,
             ))
         self._oncelik_hesapla(gen, yuk)
 
