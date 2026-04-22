@@ -113,14 +113,15 @@ class HibritAlgilayici:
 
         final = []
         yolo_sonuclar = self.yolo.algila(kare) if (self.yolo and self.yolo.hazir) else []
+        print(f"[YOLO] {len(yolo_sonuclar)} nesne algılandı")
 
-        for (bx, by, bw, bh, conf, sinif, model_ad) in yolo_sonuclar:
+        for idx, (bx, by, bw, bh, conf, sinif, model_ad) in enumerate(yolo_sonuclar):
             y1 = max(0, by); y2 = min(kare.shape[0], by+bh)
             x1 = max(0, bx); x2 = min(kare.shape[1], bx+bw)
             if y2-y1 < 5 or x2-x1 < 5: continue
             roi = kare[y1:y2, x1:x2]
             balon_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
-            hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh = 0, 0, 0, 0
+            print(f"  [{idx}] ROI:{roi.shape} → HSV bulduğu: {len(balon_sonuclar)} kırmızı")
             if balon_sonuclar:
                 balon = max(balon_sonuclar, key=lambda b: b[4])
                 bbx, bby, bbw, bbh, _, _ = balon
