@@ -132,7 +132,7 @@ class KameraGorunumu(QWidget):
                 bw  = int(hedef.sim_boyut * 2)
                 bhv = int(hedef.sim_boyut * 2)
 
-            # Renk seç
+            # ── Temel renk ──
             if hedef.dost:
                 renk = COL_BLUE if hedef.renk_sinif == "mavi" else COL_GREEN
             elif hedef.tehdit:
@@ -140,7 +140,21 @@ class KameraGorunumu(QWidget):
             else:
                 renk = COL_CYAN
 
-            kilitli = hedef.id == self._kilitli_id
+            kilitli     = hedef.id == self._kilitli_id
+            # HASSAS KİLİT: kırmızı balon tespit edildi ve servo o noktaya kilitlendi
+            hassas_kilit = kilitli and "BALON" in hedef.kilit_tipi
+
+            # ── Çerçeve rengi — Hava Savunma Renk Semantiği ──
+            # KIRMIZI = düşman (her zaman), YEŞİL = dost, AMBER = bilinmiyor kilitli
+            # Düşman kilitliyken ASLA yeşil olmaz; yeşil = dost anlamına gelir.
+            if hedef.tehdit:
+                cizim_renk = COL_RED          # düşman: daima kırmızı
+            elif hedef.dost:
+                cizim_renk = renk             # dost: mavi veya yeşil
+            elif kilitli:
+                cizim_renk = COL_AMBER        # bilinmiyor kilitli: amber
+            else:
+                cizim_renk = renk
 
             # Simülasyonda radyal parlaklık
             if not self.kamera_modu:
@@ -151,7 +165,7 @@ class KameraGorunumu(QWidget):
                 p.setBrush(QBrush(gr)); p.setPen(Qt.PenStyle.NoPen)
                 p.drawEllipse(QPointF(bx, by), bw*0.55, bhv*0.55)
 
-            # Köşe kilidi çerçevesi
+            # ── Köşe kilidi çerçevesi ──
             kalinlik = 3.0 if kilitli else 2.0
             if self.kamera_modu:
                 sol = int(bx - bw*0.55);  ust = int(by - bhv*0.55)
@@ -162,10 +176,6 @@ class KameraGorunumu(QWidget):
                 sol, ust, sag, alt = bx-yr, by-yr, bx+yr, by+yr
                 kenar = 12
 
-            cizim_renk = renk
-            if kilitli:
-                cizim_renk = COL_GREEN if "BALON" in hedef.kilit_tipi else COL_AMBER
-
             p.setPen(QPen(cizim_renk, kalinlik))
             p.setBrush(Qt.BrushStyle.NoBrush)
             for (kx, ky, dx1, dy1, dx2, dy2) in [
@@ -175,37 +185,86 @@ class KameraGorunumu(QWidget):
                 p.drawLine(QPointF(kx, ky), QPointF(kx+dx1, ky+dy1))
                 p.drawLine(QPointF(kx, ky), QPointF(kx+dx2, ky+dy2))
 
+            # ── Kilit etiketi ──
             if kilitli:
-                p.setPen(QPen(COL_AMBER, 1))
+                if hedef.tehdit:
+                    kilit_renk = COL_RED
+                    kilit_txt  = "► THD KİLİTLİ ◄"
+                elif hedef.dost:
+                    kilit_renk = COL_GREEN
+                    kilit_txt  = "► DST KİLİTLİ ◄"
+                else:
+                    kilit_renk = COL_AMBER
+                    kilit_txt  = "► KİLİTLİ ◄"
+                p.setPen(QPen(kilit_renk, 1))
                 p.setFont(_FONT_MONO_9B)
-                p.drawText(sol, ust-30, "► KİLİTLİ ◄")
+                p.drawText(sol, ust - 30, kilit_txt)
 
-            # Tehdit halkaları
+            # ── Tehdit halkaları ──
             if hedef.tehdit:
-                dn = (self._tik*2.5 + hedef.id*31) % 360
-                hr = max(bw, bhv)*0.55 + 12
-                p.setPen(QPen(COL_RED_MID, 1.5))
-                for i in range(4):
-                    p.drawArc(QRectF(bx-hr, by-hr, hr*2, hr*2),
-                               int((dn+i*90)*16), int(35*16))
+                dn = (self._tik * 2.5 + hedef.id * 31) % 360
 
-            # Etiket (Profesyonel Format: SADECE Sınıf İsmi)
+                if hassas_kilit:
+                    # ── HASSAS KİLİT: Kırmızı balonun TAM üzerinde sıkı halkalar ──
+                    # hedef.x/y = balon merkezi (hybrid_detector HASSAS modda bu noktayı verir)
+                    # Boyut sabit (piksel), YOLO kutusu büyüklüğünden bağımsız.
+                    #
+                    # Katman 1 — İç sabit çember (kesin konum göstergesi)
+                    p.setPen(QPen(COL_RED, 2.0))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawEllipse(QPointF(bx, by), 14, 14)
+
+                    # Katman 2 — İç dönen yaylar: 4 adet, 40°, r=22, saat yönü
+                    col_ic = QColor(255, 0, 0, 230)
+                    p.setPen(QPen(col_ic, 2.2))
+                    for i in range(4):
+                        p.drawArc(QRectF(bx - 22, by - 22, 44, 44),
+                                  int((dn + i * 90) * 16), int(40 * 16))
+
+                    # Katman 3 — Dış dönen yaylar: 4 adet, 28°, r=34, saat yönünün tersi
+                    col_dis = QColor(255, 50, 50, 150)
+                    p.setPen(QPen(col_dis, 1.5))
+                    for i in range(4):
+                        p.drawArc(QRectF(bx - 34, by - 34, 68, 68),
+                                  int((-dn + i * 90) * 16), int(28 * 16))
+
+                    # Merkez dolu nokta — tam balon konumu
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QBrush(COL_RED))
+                    p.drawEllipse(QPointF(bx, by), 4, 4)
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+
+                    # "HASSAS" etiketi
+                    p.setPen(QPen(COL_RED, 1))
+                    p.setFont(_FONT_MONO_7)
+                    p.drawText(bx + 18, by + 4, "HASSAS")
+
+                else:
+                    # ── Normal tehdit (kilitli değil veya GOVDE kilidi) ──
+                    # Dönen yaylar YOLO kutusu boyutuna orantılı
+                    hr = max(bw, bhv) * 0.55 + 12
+                    p.setPen(QPen(COL_RED_MID, 1.5))
+                    for i in range(4):
+                        p.drawArc(QRectF(bx - hr, by - hr, hr * 2, hr * 2),
+                                  int((dn + i * 90) * 16), int(35 * 16))
+
+            # ── Etiket ──
             p.setPen(QPen(renk, 1)); p.setFont(_FONT_MONO_9B)
             et = hedef.sinif.upper() if hedef.sinif else "NESNE"
-            p.drawText(sol, ust-14, et)
-            
-            p.setFont(_FONT_MONO_8)
-            p.drawText(sol, alt+16, f"{hedef.aci:.1f}°")
-            p.drawText(sol, alt+30, f"{hedef.mesafe_tahmini:.0f}m")
-            if kilitli and (hedef.delta_x or hedef.delta_y):
-                p.drawText(sol, alt+44, f"Δx:{hedef.delta_x:.0f} Δy:{hedef.delta_y:.0f}")
+            p.drawText(sol, ust - 14, et)
 
-            # Öncelik puanı
+            p.setFont(_FONT_MONO_8)
+            p.drawText(sol, alt + 16, f"{hedef.aci:.1f}°")
+            p.drawText(sol, alt + 30, f"{hedef.mesafe_tahmini:.0f}m")
+            if kilitli and (hedef.delta_x or hedef.delta_y):
+                p.drawText(sol, alt + 44, f"Δx:{hedef.delta_x:.0f} Δy:{hedef.delta_y:.0f}")
+
+            # ── Öncelik puanı ──
             if hedef.tehdit and hedef.oncelik_puani > 0:
                 p.setPen(QPen(COL_AMBER, 1))
-                p.drawText(sag+4, ust+10, f"P:{hedef.oncelik_puani:.2f}")
+                p.drawText(sag + 4, ust + 10, f"P:{hedef.oncelik_puani:.2f}")
 
-            # Hız vektörü oku
+            # ── Hız vektörü oku ──
             if self.kamera_modu and (abs(hedef.hiz_x) > 5 or abs(hedef.hiz_y) > 5):
                 kw = self._kare.width() if self._kare else 1280
                 kh2 = self._kare.height() if self._kare else 720
@@ -213,19 +272,19 @@ class KameraGorunumu(QWidget):
                 vy_px = hedef.hiz_y * 0.15 * h / max(kh2, 1)
                 v_len = math.hypot(vx_px, vy_px)
                 if v_len > 60:
-                    vx_px *= 60/v_len; vy_px *= 60/v_len
+                    vx_px *= 60 / v_len; vy_px *= 60 / v_len
                 p.setPen(QPen(COL_GREEN, 2))
-                ok_x, ok_y = bx+vx_px, by+vy_px
+                ok_x, ok_y = bx + vx_px, by + vy_px
                 p.drawLine(QPointF(bx, by), QPointF(ok_x, ok_y))
                 if v_len > 8:
                     ar = math.atan2(vy_px, vx_px)
                     ob = 8
                     for yp in [0.5, -0.5]:
-                        px2 = ok_x - ob*math.cos(ar+yp)
-                        py2 = ok_y - ob*math.sin(ar+yp)
+                        px2 = ok_x - ob * math.cos(ar + yp)
+                        py2 = ok_y - ob * math.sin(ar + yp)
                         p.drawLine(QPointF(ok_x, ok_y), QPointF(px2, py2))
 
-            # Kalman tahmin çemberi
+            # ── Kalman tahmin çemberi ──
             if hedef.kayip_kare > 0 and (hedef.tahmin_x or hedef.tahmin_y):
                 if self.kamera_modu and self._kare:
                     kw, kh2 = self._kare.width(), self._kare.height()
@@ -239,7 +298,7 @@ class KameraGorunumu(QWidget):
                 p.drawEllipse(QPointF(thx, thy), tr, tr)
                 p.setFont(_FONT_MONO_7)
                 p.setPen(QPen(QColor(255, 255, 0, 150), 1))
-                p.drawText(thx+tr+2, thy-4, "TAHMİN")
+                p.drawText(thx + tr + 2, thy - 4, "TAHMİN")
 
         # Ateş hazır göstergesi
         if self._ates_hazir:

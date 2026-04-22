@@ -101,15 +101,19 @@ class ArduinoSeriManager:
 
         try:
             if self.port_x and self.port_x.is_open:
-                # "P" ön eki + 6 karakter sabit genişlik (kolayca ayrıştırılır)
-                # Örn: pan=67.5 → "P067.5\n"
+                # "P" ön eki + 6 karakter sabit genişlik (06.1f → 6 char, leading-zero padded)
+                # Örn: pan=67.5  → "P0067.5\n"  (7 bytes + \n = 8 bytes)
+                #      pan=135.0 → "P0135.0\n"
+                #      pan=0.0   → "P0000.0\n"
                 cmd = f"P{pan_aci:06.1f}\n"
                 self.port_x.write(cmd.encode("utf-8"))
                 # print(f"[X-PAN ] ← {cmd.strip()}")  # DEBUG: yavaşlatır, gerekince aç
 
             if self.port_y and self.port_y.is_open:
-                # "T" ön eki + işaretli 6 karakter
-                # Örn: tilt=+2.3 → "T+002.3\n", tilt=-12.5 → "T-012.5\n"
+                # "T" ön eki + işaretli 7 karakter (+07.1f → 7 char dahil işaret)
+                # Örn: tilt=+2.3  → "T+0002.3\n"  (8 bytes + \n = 9 bytes)
+                #      tilt=-12.5 → "T-0012.5\n"
+                #      tilt=0.0   → "T+0000.0\n"
                 cmd = f"T{tilt_aci:+07.1f}\n"
                 self.port_y.write(cmd.encode("utf-8"))
                 # print(f"[Y-TILT] ← {cmd.strip()}")  # DEBUG

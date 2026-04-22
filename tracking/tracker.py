@@ -69,7 +69,10 @@ class PIDKontrolcu:
 
     def hesapla(self, hata: float) -> float:
         simdi = time.time()
-        dt = max(simdi - self._onceki_zaman, 1e-6)
+        # dt spike koruması: kamera stall veya ağır GPU inference sırasında
+        # dt 100-200ms olabilir → integral += hata * 0.2 (normal 0.016'nın 12x'i)
+        # → ani integral artışı → beklenmedik servo hareketi. Max 50ms ile sınırla.
+        dt = min(max(simdi - self._onceki_zaman, 1e-6), 0.05)
         self._onceki_zaman = simdi
         p = self.kp * hata
         self._integral = max(

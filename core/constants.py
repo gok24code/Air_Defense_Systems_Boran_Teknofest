@@ -30,6 +30,13 @@ ATES_OLU_BOLGE      = 15       # piksel — ölü bölge yarıçapı
 ATES_BEKLEME_SURESI = 0.3      # saniye — merkezde kalma süresi
 SERVO_SMOOTH_RATIO  = 0.15     # Geriye uyumluluk için tutuldu (artık kullanılmıyor)
 SERVO_PIX_DEADZONE  = 12       # piksel — bu eşiğin altındaki hata yoksayılır
+
+# ── Servo Maksimum Adım (Arduino ile eşitlenmeli) ──
+# Arduino .ino dosyalarındaki MAX_ADIM_DERECE ile AYNI değer olmalı.
+# Python sanal pozisyonu (durum.servo_pan/tilt) bu değeri aşan delta biriktiremez;
+# aksi hâlde Python sanal pozisyon fiziksel pozisyonun önüne geçer → drift + overshoot.
+SERVO_PAN_MAX_DELTA  = 10.0   # derece — pan_x_axis.ino MAX_ADIM_DERECE = 10.0
+SERVO_TILT_MAX_DELTA  = 8.0   # derece — tilt_y_axis.ino MAX_ADIM_DERECE = 8.0
 TRAIL_DECAY_RATE    = 0.92
 EMA_ALPHA           = 0.5
 

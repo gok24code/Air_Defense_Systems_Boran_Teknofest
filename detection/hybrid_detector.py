@@ -119,6 +119,10 @@ class HibritAlgilayici:
             x1 = max(0, bx); x2 = min(kare.shape[1], bx+bw)
             if y2-y1 < 5 or x2-x1 < 5: continue
             roi = kare[y1:y2, x1:x2]
+
+            # ── Adım 1: Blob tespiti — hassas hedef merkezi ──
+            # YOLO kutusunun içinde kırmızı şekil bul (balon, işaret).
+            # Başarılıysa servo o noktaya kilitlenir (HASSAS mod).
             balon_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
             if balon_sonuclar:
                 balon = max(balon_sonuclar, key=lambda b: b[4])
@@ -130,8 +134,24 @@ class HibritAlgilayici:
                 target_x = bx + bw // 2
                 target_y = by + bh // 2
                 kilit_tipi = "GOVDE"
-            renk_dur = self.renk.siniflandir(kare, target_x-bw//2, target_y-bh//2, bw, bh) \
-                       if self.renk else "bilinmiyor"
+
+            # ── Adım 2: Düşman/dost kararı (renk sınıflandırma) ──
+            # Öncelik sırası:
+            #  1. Blob tespiti başarılı → ROI'de kırmızı şekil bulundu → düşman
+            #  2. kirmizi_var_mi: oran filtrelerinden kaçan küçük kırmızı
+            #     (bayrak, işaret) mutlak piksel alanı ile tespit → düşman
+            #  3. Mavi/yeşil dost işareti kontrol et
+            #  4. Hiçbir renk bulunamadı → bilinmiyor (nötr)
+            if balon_sonuclar:
+                renk_dur = "kirmizi"
+            elif self.renk and self.renk.kirmizi_var_mi(roi):
+                renk_dur = "kirmizi"
+            elif self.renk:
+                # Kırmızı yok — mavi/yeşil dost işareti mi? Orijinal YOLO kutusu
+                renk_dur = self.renk.siniflandir(kare, bx, by, bw, bh)
+            else:
+                renk_dur = "bilinmiyor"
+
             final.append((target_x - bw//2, target_y - bh//2, bw, bh,
                           float(bw*bh), sinif, conf, renk_dur,
                           f"{model_ad}+{kilit_tipi}", kilit_tipi))

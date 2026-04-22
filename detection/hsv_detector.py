@@ -14,14 +14,14 @@ class HSVAyarlari:
         # Kırmızı — Aralık 1 (H ≈ 0-15°)  ← tuğla kırmızısı ve türevleri
         # Görüntüden piksel bazlı ölçüm:
         #   H  median=6,  %1-%99: 3–10   → 0–15 (türevler için +5 tolerans)
-        #   S  median=230, doygun kırmızı → 180–255 (gri/beyaz yanlış pozitifini engeller)
-        #   V  median=124, gölgede 64     → 50–180  (karanlık/aydınlık türevleri kapsar)
-        # Test sonucu: %97.9 doğru algılama, %1.1 yanlış pozitif
-        self.h1_min, self.s1_min, self.v1_min = 0,   180, 50
-        self.h1_max, self.s1_max, self.v1_max = 15,  255, 180
+        #   S  median=230, doygun kırmızı → 130–255 (hafif overexposure toleransı)
+        #   V  min=50 karanlık için, MAX=255 — parlak aydınlıkta V>180 olur; 180 sınırı
+        #      parlak kırmızıları tamamen kaçırıyordu (BUG FIX)
+        self.h1_min, self.s1_min, self.v1_min = 0,   130, 50
+        self.h1_max, self.s1_max, self.v1_max = 15,  255, 255
         # Kırmızı — Aralık 2 (H ≈ 165-180°) — farklı ışık koşullarında H wrap-around
-        self.h2_min, self.s2_min, self.v2_min = 165, 180, 50
-        self.h2_max, self.s2_max, self.v2_max = 180, 255, 180
+        self.h2_min, self.s2_min, self.v2_min = 165, 130, 50
+        self.h2_max, self.s2_max, self.v2_max = 180, 255, 255
         # Mavi — Dost
         self.mavi_h_min, self.mavi_s_min, self.mavi_v_min = 100, 150, 80
         self.mavi_h_max, self.mavi_s_max, self.mavi_v_max = 130, 255, 255
@@ -130,6 +130,11 @@ class KirmiziAlgilayici:
             maske = cv2.morphologyEx(maske, cv2.MORPH_OPEN,  cekirdek, iterations=2)
             maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cekirdek, iterations=3)
             maske = cv2.dilate(maske, cekirdek, iterations=1)
+        else:
+            # YOLO ROI modu: küçük bayrak/işaret piksellerini birleştirmek için
+            # 5×5 kernel, 3 iterasyon (3×3/2 iter'den daha güçlü bağlantı sağlar).
+            kucuk_k = np.ones((5, 5), np.uint8)
+            maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, kucuk_k, iterations=3)
         self.son_maske = maske
         if self.debug_aktif:
             self.son_edges = cv2.Canny(maske, 50, 150)
@@ -139,6 +144,10 @@ class KirmiziAlgilayici:
         else:
             konturlar, _ = cv2.findContours(maske, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             self.son_edges = self.son_konturlar = None
+        # ROI modunda (uzak_nesneler=True) doluluk eşiği düşük tutulur:
+        # Bayrak/işaret şekillerinde iç boşluklar (ay-yıldız gibi beyaz alanlar)
+        # doluluk oranını düşürür; 0.2 eşiği bunları falsely reddediyordu.
+        min_doluluk = 0.10 if uzak_nesneler else 0.20
         tespitler = []
         for k in konturlar:
             alan = cv2.contourArea(k)
@@ -147,7 +156,7 @@ class KirmiziAlgilayici:
             oran = float(bw) / max(bh, 1)
             if oran > 6.0 or oran < 0.15: continue
             doluluk = alan / max(bw * bh, 1)
-            if doluluk < 0.2: continue
+            if doluluk < min_doluluk: continue
             peri   = cv2.arcLength(k, True)
             approx = cv2.approxPolyDP(k, 0.02 * peri, True)
             kose = len(approx)
@@ -165,7 +174,9 @@ class RenkDogrulayici:
 
     def __init__(self, hsv_ayar: HSVAyarlari):
         self.ayarlar = hsv_ayar
-        self.min_piksel_orani = 0.15
+        # YOLO kutusu nesnenin tamamını çerçeveler; kırmızı işaret/balon küçük bir
+        # kısım olabilir. 0.15 eşiği küçük kırmızı bölgeleri "bilinmiyor" yapıyordu.
+        self.min_piksel_orani = 0.08
 
     def siniflandir(self, kare, bx, by, bw, bh) -> str:
         h_frame, w_frame = kare.shape[:2]
@@ -183,3 +194,28 @@ class RenkDogrulayici:
         oranlar = {"kirmizi": kr, "mavi": mb, "yesil": my}
         en_yuksek = max(oranlar, key=oranlar.get)
         return en_yuksek if oranlar[en_yuksek] >= self.min_piksel_orani else "bilinmiyor"
+
+    def kirmizi_var_mi(self, roi: np.ndarray, min_alan: int = 150) -> bool:
+        """
+        ROI içinde kırmızı piksel kümesi var mı kontrol eder.
+
+        Neden gerekli?
+        ─────────────
+        siniflandir() tüm kutunun piksel ORANINI kontrol eder.
+        Küçük bir Bayrak/baloncuk (kutunun %3-5'i) oşda reddedilir.
+        Bu metot mutlak piksel ALANI kullanır — kamera uzaklığından
+        bağımsız, küçük işaretleri yakalar. şekil filtresi uygulamaz.
+        """
+        if roi is None or roi.size == 0: return False
+        if roi.shape[0] < 5 or roi.shape[1] < 5: return False
+        bulanik = cv2.GaussianBlur(roi, (5, 5), 0)
+        hsv = cv2.cvtColor(bulanik, cv2.COLOR_BGR2HSV)
+        m1 = cv2.inRange(hsv, self.ayarlar.alt1(), self.ayarlar.ust1())
+        m2 = cv2.inRange(hsv, self.ayarlar.alt2(), self.ayarlar.ust2())
+        maske = m1 | m2
+        # Dağık pikselleri (bayrak ay-yıldız delikleri) bağla
+        k5 = np.ones((5, 5), np.uint8)
+        maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, k5, iterations=3)
+        konturlar, _ = cv2.findContours(maske, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not konturlar: return False
+        return max(cv2.contourArea(c) for c in konturlar) >= min_alan

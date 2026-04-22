@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 from core.constants import (
     MERKEZ_AZIMUT, VARSAYILAN_GOV,
     SERVO_PAN_MIN, SERVO_PAN_MAX, SERVO_TILT_MIN, SERVO_TILT_MAX,
+    SERVO_PAN_MAX_DELTA, SERVO_TILT_MAX_DELTA,
     PID_KP, PID_KI, PID_KD,
     ATES_OLU_BOLGE, ATES_BEKLEME_SURESI,
     SERVO_PIX_DEADZONE,
@@ -93,8 +94,13 @@ class AnaEkran(QMainWindow):
         self._kare_sayaci = 0
 
         # ── PID ──
-        self.pid_pan  = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD, clamp=(-30.0, 30.0))
-        self.pid_tilt = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD, clamp=(-20.0, 20.0))
+        # Clamp, Arduino MAX_ADIM_DERECE ile eşleştirilmeli (SERVO_PAN/TILT_MAX_DELTA).
+        # Eğer inik clamp ≠ fiziksel delta sınırı, PID integral dış saturasyonu görmez
+        # ve birikerek hedef merkeze geldiğinde overshoot yapar (integral windup bug).
+        self.pid_pan  = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
+                                     clamp=(-SERVO_PAN_MAX_DELTA,  SERVO_PAN_MAX_DELTA))
+        self.pid_tilt = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
+                                     clamp=(-SERVO_TILT_MAX_DELTA, SERVO_TILT_MAX_DELTA))
         self._onceki_kilitli_id: Optional[int] = None
 
         # ── Ateş Doğrulama ──
@@ -526,13 +532,24 @@ class AnaEkran(QMainWindow):
             delta_pan  = self.pid_pan.hesapla(norm_x)
             delta_tilt = self.pid_tilt.hesapla(norm_y)
 
+            # ── Fiziksel Sınır Senkronizasyonu (KRİTİK) ──
+            # Arduino hedefeGit() tek komut başına MAX_ADIM_DERECE'den fazla harekeт edemez.
+            # Python sanal pozisyonu (durum.servo_pan) bu sınırı aşarsa fiziksel pozisyon
+            # geride kalır: sanal konum birikir → hedef merkezde bile servo durmaz (overshoot).
+            # Çözüm: Python delta'sını da Arduino ile aynı üst sınıra kısıtla.
+            delta_pan  = max(-SERVO_PAN_MAX_DELTA,  min(SERVO_PAN_MAX_DELTA,  delta_pan))
+            delta_tilt = max(-SERVO_TILT_MAX_DELTA, min(SERVO_TILT_MAX_DELTA, delta_tilt))
+
             # Servo pozisyonunu artımlı güncelle (PID hız kontrolcüsü olarak çalışır)
             target_pan  = self.durum.servo_pan  + delta_pan
             target_tilt = self.durum.servo_tilt + delta_tilt
 
             # Kenara yakın hızlı hedef: geometrik hedefle ağırlıklı karıştır
             if frame_edge_risk > 0.5:
-                geo_pan  = self.takip._px_aci(onleme_x, self.azimut, self.gov, frame_w)
+                # Referans olarak self.azimut (67.5° sabit) değil, servo'nun
+                # GERÇEK mevcut pozisyonu kullanılmalı. Kamera servo ile hareket
+                # ettiğinden görüntü merkezi = servo_pan'dir, azimut değil. (BUG FIX)
+                geo_pan  = self.takip._px_aci(onleme_x, self.durum.servo_pan, self.gov, frame_w)
                 geo_tilt = self.takip._px_yukselti(onleme_y, frame_h)
                 w = frame_edge_risk * 0.5
                 target_pan  = target_pan  * (1.0 - w) + geo_pan  * w
