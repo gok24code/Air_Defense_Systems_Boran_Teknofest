@@ -11,6 +11,7 @@ class HSVAyarlari:
     """Canlı ayarlanabilir HSV eşik değerleri."""
 
     def __init__(self):
+<<<<<<< HEAD
         # Kırmızı — Aralık 1 (H ≈ 0-15°)  ← tuğla kırmızısı ve türevleri
         # Görüntüden piksel bazlı ölçüm:
         #   H  median=6,  %1-%99: 3–10   → 0–15 (türevler için +5 tolerans)
@@ -21,6 +22,13 @@ class HSVAyarlari:
         self.h1_max, self.s1_max, self.v1_max = 15,  255, 255
         # Kırmızı — Aralık 2 (H ≈ 165-180°) — farklı ışık koşullarında H wrap-around
         self.h2_min, self.s2_min, self.v2_min = 165, 130, 50
+=======
+        # Kırmızı — Aralık 1 (H ≈ 0-15°) — geniş tolerans
+        self.h1_min, self.s1_min, self.v1_min = 0,   100, 30
+        self.h1_max, self.s1_max, self.v1_max = 15,  255, 255
+        # Kırmızı — Aralık 2 (H ≈ 165-180°) — geniş tolerans
+        self.h2_min, self.s2_min, self.v2_min = 165, 100, 30
+>>>>>>> 0f15c8b2c691989f74b7e5c5aea3306556204a8f
         self.h2_max, self.s2_max, self.v2_max = 180, 255, 255
         # Mavi — Dost
         self.mavi_h_min, self.mavi_s_min, self.mavi_v_min = 100, 150, 80
@@ -30,8 +38,8 @@ class HSVAyarlari:
         self.yesil_h_max, self.yesil_s_max, self.yesil_v_max = 85, 255, 255
         # Morfoloji & Filtre
         self.cekirdek_boyut = 5
-        self.min_alan = 800
-        self.min_alan_uzak = 80
+        self.min_alan = 200
+        self.min_alan_uzak = 30
         self.min_alan_yakin = 800
         self.mesafe_esik_uzak = 1.5
         self.mesafe_k = 15000.0
@@ -126,6 +134,8 @@ class KirmiziAlgilayici:
         hsv = cv2.cvtColor(bulanik, cv2.COLOR_BGR2HSV)
         maske = cv2.inRange(hsv, self.ayarlar.alt1(), self.ayarlar.ust1()) | \
                 cv2.inRange(hsv, self.ayarlar.alt2(), self.ayarlar.ust2())
+        maske_pixel = cv2.countNonZero(maske)
+        print(f"      HSV maske: {maske_pixel} piksel kırmızı, min_alan={min_alan}")
         if not uzak_nesneler:
             maske = cv2.morphologyEx(maske, cv2.MORPH_OPEN,  cekirdek, iterations=2)
             maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cekirdek, iterations=3)
@@ -149,14 +159,24 @@ class KirmiziAlgilayici:
         # doluluk oranını düşürür; 0.2 eşiği bunları falsely reddediyordu.
         min_doluluk = 0.10 if uzak_nesneler else 0.20
         tespitler = []
-        for k in konturlar:
+        for i, k in enumerate(konturlar):
             alan = cv2.contourArea(k)
-            if alan < min_alan: continue
+            if alan < min_alan:
+                print(f"        Kontur {i}: alan={alan} < min_alan={min_alan} ✗")
+                continue
             bx, by, bw, bh = cv2.boundingRect(k)
             oran = float(bw) / max(bh, 1)
-            if oran > 6.0 or oran < 0.15: continue
+            if oran > 8.0 or oran < 0.1:
+                print(f"        Kontur {i}: oran={oran:.2f} dışında [0.1-8.0] ✗")
+                continue
             doluluk = alan / max(bw * bh, 1)
+<<<<<<< HEAD
             if doluluk < min_doluluk: continue
+=======
+            if doluluk < 0.1:
+                print(f"        Kontur {i}: doluluk={doluluk:.2f} < 0.1 ✗")
+                continue
+>>>>>>> 0f15c8b2c691989f74b7e5c5aea3306556204a8f
             peri   = cv2.arcLength(k, True)
             approx = cv2.approxPolyDP(k, 0.02 * peri, True)
             kose = len(approx)
@@ -165,6 +185,7 @@ class KirmiziAlgilayici:
             elif 8 <= kose <= 16: tip = "DAIRE"
             elif 1.3 < oran < 3.5: tip = "UCAK"
             else: tip = "BILINMIYOR"
+            print(f"        Kontur {i}: ✓ alan={alan}, oran={oran:.2f}, doluluk={doluluk:.2f}, tip={tip}")
             tespitler.append((bx, by, bw, bh, alan, tip))
         return self._nms(tespitler, self.ayarlar.nms_esik)
 

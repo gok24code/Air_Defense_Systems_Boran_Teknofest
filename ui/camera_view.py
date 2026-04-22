@@ -200,9 +200,23 @@ class KameraGorunumu(QWidget):
                 p.setFont(_FONT_MONO_9B)
                 p.drawText(sol, ust - 30, kilit_txt)
 
+<<<<<<< HEAD
             # ── Tehdit halkaları ──
             if hedef.tehdit:
                 dn = (self._tik * 2.5 + hedef.id * 31) % 360
+=======
+            # HSV Hassas Kilitlenme Kutusu (YOLO içindeki kırmızı nesne)
+            if kilitli and hedef.hsv_box_w > 0 and hedef.hsv_box_h > 0:
+                if self.kamera_modu and self._kare is not None:
+                    kw, kh = self._kare.width(), self._kare.height()
+                    hsv_sol = int(hedef.hsv_box_x * w / max(kw, 1))
+                    hsv_ust = int(hedef.hsv_box_y * h / max(kh, 1))
+                    hsv_sag = int((hedef.hsv_box_x + hedef.hsv_box_w) * w / max(kw, 1))
+                    hsv_alt = int((hedef.hsv_box_y + hedef.hsv_box_h) * h / max(kh, 1))
+                    p.setPen(QPen(COL_GREEN, 2))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawRect(hsv_sol, hsv_ust, hsv_sag - hsv_sol, hsv_alt - hsv_ust)
+>>>>>>> 0f15c8b2c691989f74b7e5c5aea3306556204a8f
 
                 if hassas_kilit:
                     # ── HASSAS KİLİT: Kırmızı balonun TAM üzerinde sıkı halkalar ──

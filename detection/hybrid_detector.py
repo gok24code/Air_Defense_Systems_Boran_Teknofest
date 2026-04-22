@@ -113,8 +113,9 @@ class HibritAlgilayici:
 
         final = []
         yolo_sonuclar = self.yolo.algila(kare) if (self.yolo and self.yolo.hazir) else []
+        print(f"[YOLO] {len(yolo_sonuclar)} nesne algılandı")
 
-        for (bx, by, bw, bh, conf, sinif, model_ad) in yolo_sonuclar:
+        for idx, (bx, by, bw, bh, conf, sinif, model_ad) in enumerate(yolo_sonuclar):
             y1 = max(0, by); y2 = min(kare.shape[0], by+bh)
             x1 = max(0, bx); x2 = min(kare.shape[1], bx+bw)
             if y2-y1 < 5 or x2-x1 < 5: continue
@@ -124,9 +125,11 @@ class HibritAlgilayici:
             # YOLO kutusunun içinde kırmızı şekil bul (balon, işaret).
             # Başarılıysa servo o noktaya kilitlenir (HASSAS mod).
             balon_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
+            print(f"  [{idx}] ROI:{roi.shape} → HSV bulduğu: {len(balon_sonuclar)} kırmızı")
             if balon_sonuclar:
                 balon = max(balon_sonuclar, key=lambda b: b[4])
                 bbx, bby, bbw, bbh, _, _ = balon
+                hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh = bbx, bby, bbw, bbh
                 target_x = bx + bbx + bbw // 2
                 target_y = by + bby + bbh // 2
                 kilit_tipi = "HASSAS (BALON)"
@@ -154,5 +157,6 @@ class HibritAlgilayici:
 
             final.append((target_x - bw//2, target_y - bh//2, bw, bh,
                           float(bw*bh), sinif, conf, renk_dur,
-                          f"{model_ad}+{kilit_tipi}", kilit_tipi))
+                          f"{model_ad}+{kilit_tipi}", kilit_tipi, x1, y1, x2, y2,
+                          hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh, x1, y1))
         return final
