@@ -26,7 +26,7 @@ from core.constants import (
 )
 from core.models import Hedef
 from detection.hsv_detector import HSVAyarlari, RenkDogrulayici
-from detection.hybrid_detector import CokluYoloManager, HibritAlgilayici
+from detection.hybrid_detector import YoloManager, HibritAlgilayici
 from tracking.tracker import HedefTakipMotoru, PIDKontrolcu
 from communication.serial_manager import ArduinoSeriManager
 from utils.helpers import SimulasyonMotoru, PerformansLog
@@ -53,7 +53,7 @@ class AnaEkran(QMainWindow):
         # ── Algılama & Takip ──
         self.hsv_ayar          = HSVAyarlari()
         self.renk_dogrulayici  = RenkDogrulayici(self.hsv_ayar)
-        self.yolo_algilayici   = CokluYoloManager("weights", guven_esik=0.5)
+        self.yolo_algilayici   = YoloManager("weights", guven_esik=0.5)
         self.algilayici        = HibritAlgilayici(
             self.hsv_ayar, self.yolo_algilayici, self.renk_dogrulayici)
         self.takip             = HedefTakipMotoru(self.hsv_ayar)
@@ -242,11 +242,11 @@ class AnaEkran(QMainWindow):
         yolo_yer.addWidget(self.yolo_guven_lbl); sag.addLayout(yolo_yer)
 
         if not self.yolo_algilayici.hazir:
-            yl = QLabel("⚠ EĞİTİM MODELİ (.pt) BULUNAMADI!")
+            yl = QLabel("⚠ YOLOv11 MODELİ (best.pt) BULUNAMADI!")
             yl.setStyleSheet("color:#FF0000;font-weight:bold;border:1px solid #FF0000;"
                              "padding:4px;border-radius:3px;background:rgba(255,0,0,0.1);")
         else:
-            yl = QLabel(f"YOLO: {len(self.yolo_algilayici.modeller)} MODEL AKTİF ✓")
+            yl = QLabel(f"YOLOv11: {self.yolo_algilayici.model_yolu.name} AKTİF ✓")
             yl.setStyleSheet("color:#00FF66;font-weight:bold;")
         self.yolo_durum_lbl = yl; sag.addWidget(yl)
 

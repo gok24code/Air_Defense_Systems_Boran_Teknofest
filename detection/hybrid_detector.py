@@ -18,76 +18,77 @@ except (ImportError, ModuleNotFoundError) as e:
 from detection.hsv_detector import HSVAyarlari, KirmiziAlgilayici, RenkDogrulayici
 
 
-class CokluYoloManager:
-    """weights/ klasöründeki tüm .pt modellerini yükler ve inference yapar."""
+class YoloManager:
+    """YOLOv11 model yöneticisi — tek bir 'best.pt' yükler ve yüksek performanslı inference yapar."""
 
     def __init__(self, model_klasoru="weights", guven_esik=0.45):
         self.guven_esik = guven_esik
-        self.modeller = []
-        self.model_yolu = Path(os.path.dirname(__file__)).parent / model_klasoru
-        if not self.model_yolu.exists():
-            self.model_yolu.mkdir(parents=True, exist_ok=True)
+        self.model = None
+        self.names = {}
+        self.model_yolu = Path(os.path.dirname(__file__)).parent / model_klasoru / "best.pt"
         self._yukle()
 
     def _yukle(self):
         if not YOLO_MEVCUT: return
         import torch
+        # RTX 5080 için device=0 (CUDA:0) zorla, yoksa CPU
         cihaz = "cuda:0" if torch.cuda.is_available() else "cpu"
-        for pt in self.model_yolu.glob("*.pt"):
-            try:
-                m = YOLO(str(pt))
-                m.to(cihaz)
-                m.fuse()
-                self.modeller.append({"model": m, "ad": pt.stem, "fp16": (cihaz != "cpu")})
-                print(f"[YOLO+] Aktif: {pt.name}")
-            except (RuntimeError, OSError, ValueError) as e:
-                print(f"[HATA] {pt.name}: {e}")
+        try:
+            if self.model_yolu.exists():
+                self.model = YOLO(str(self.model_yolu))
+                self.model.to(cihaz)
+                self.model.fuse()
+                
+                # PROFESYONEL ETİKETLEME (DÜZELTİLMİŞ SIRALAMA): 
+                # Model tahminlerindeki kaymayı gidermek için yeni sözlük yapısı
+                self.names = {
+                    0: 'F16',
+                    1: 'DRONE',
+                    2: 'UH60 BLACKHAWK',
+                    3: 'FÜZE'
+                }
+                self.model.names.update(self.names)
+                
+                print(f"[YOLOv11] Aktif: {self.model_yolu.name} | Cihaz: {cihaz}")
+            else:
+                print(f"[HATA] Model bulunamadı: {self.model_yolu}")
+        except (RuntimeError, OSError, ValueError) as e:
+            print(f"[HATA] YOLOv11 yükleme hatası: {e}")
 
     @property
-    def hazir(self): return len(self.modeller) > 0
+    def hazir(self): return self.model is not None
 
     def algila(self, kare: np.ndarray) -> List[Tuple]:
         if not self.hazir: return []
+        
         tespitler = []
-        for m_obj in self.modeller:
-            res = m_obj["model"].predict(
-                kare, conf=self.guven_esik, verbose=False,
-                half=m_obj["fp16"], imgsz=640)
-            for r in res:
+        try:
+            # stream=True ile generator üzerinden sonuçları al (yüksek FPS için)
+            results = self.model.predict(
+                kare, conf=self.guven_esik, verbose=False, 
+                half=(self.model.device.type != "cpu"), imgsz=640, stream=True)
+            
+            for r in results:
                 if r.boxes:
                     for b in r.boxes:
                         x1, y1, x2, y2 = b.xyxy[0].cpu().numpy().astype(int)
                         cls_id = int(b.cls[0])
-                        sinif = m_obj["model"].names.get(cls_id, "obj")
-                        tespitler.append((x1, y1, x2-x1, y2-y1,
-                                          float(b.conf[0]), sinif, m_obj["ad"]))
-        return self._fusion_nms(tespitler)
-
-    def _fusion_nms(self, tespitler, iou_esik=0.4):
-        if not tespitler: return []
-        tespitler = sorted(tespitler, key=lambda x: x[4], reverse=True)
-        secilenler = []
-        while tespitler:
-            en_iyi = tespitler.pop(0)
-            secilenler.append(en_iyi)
-            tespitler = [t for t in tespitler if self._iou(en_iyi, t) < iou_esik]
-        return secilenler
-
-    @staticmethod
-    def _iou(a, b):
-        ax1, ay1, aw, ah = a[0], a[1], a[2], a[3]
-        bx1, by1, bw, bh = b[0], b[1], b[2], b[3]
-        ix = max(0, min(ax1+aw, bx1+bw) - max(ax1, bx1))
-        iy = max(0, min(ay1+ah, by1+bh) - max(ay1, by1))
-        inter = ix * iy
-        return inter / max(aw*ah + bw*bh - inter, 1)
+                        sinif = self.names.get(cls_id, "obj")
+                        conf = float(b.conf[0])
+                        
+                        # (x, y, w, h, conf, sinif, model_ad)
+                        tespitler.append((x1, y1, x2-x1, y2-y1, conf, sinif, "YOLOv11"))
+        except Exception as e:
+            print(f"[HATA] Inference hatası: {e}")
+            
+        return tespitler
 
 
 class HibritAlgilayici:
-    """YOLO gövde tespiti + HSV balon araması hiyerarşik yapısı."""
+    """YOLOv11 gövde tespiti + HSV balon araması hiyerarşik yapısı."""
 
     def __init__(self, hsv_ayar: HSVAyarlari,
-                 yolo: Optional[CokluYoloManager] = None,
+                 yolo: Optional[YoloManager] = None,
                  renk: Optional[RenkDogrulayici] = None):
         self.hsv_algilayici = KirmiziAlgilayici(hsv_ayar)
         self.yolo = yolo

@@ -236,14 +236,25 @@ class HedefTakipMotoru:
         for h in self.hedefler:
             if not h.tehdit or h.vuruldu:
                 h.oncelik_puani = 0.0; continue
-            dist_p = min(1.0, h.mesafe_tahmini / 600.0) * 100
+            
+            # Mesafe puanı (yakınlık önceliği)
+            dist_p = (1.0 - min(1.0, h.mesafe_tahmini / 1000.0)) * 50
+            
+            # YOLOv11 Sınıf Önceliği: Missile > F16 > Drone > UH60
             s = h.sinif.lower()
-            cls_p = 100 if ("fuz" in s or "missile" in s) \
-                    else 80 if ("f16" in s or "jet" in s) \
-                    else 60 if "iha" in s else 0
-            lock_p = 50 if "BALON" in h.kilit_tipi else 0
-            stab_p = max(0, 1.0 - h.kayip_kare / self.maks_kayip) * 20
-            guv_p  = h.guven * 50
+            cls_p = 150 if "missile" in s \
+                    else 100 if "f16" in s \
+                    else 80  if "drone" in s \
+                    else 60  if "uh60" in s \
+                    else 40  if ("iha" in s or "heli" in s) else 0
+            
+            # Hassas kilit bonusu
+            lock_p = 40 if "BALON" in h.kilit_tipi else 0
+            # Kararlılık puanı
+            stab_p = (1.0 - h.kayip_kare / self.maks_kayip) * 30
+            # Güven puanı
+            guv_p  = h.guven * 40
+            
             h.oncelik_puani = dist_p + cls_p + lock_p + stab_p + guv_p
 
     @staticmethod

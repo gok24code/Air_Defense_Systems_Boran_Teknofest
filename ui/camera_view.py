@@ -189,12 +189,12 @@ class KameraGorunumu(QWidget):
                     p.drawArc(QRectF(bx-hr, by-hr, hr*2, hr*2),
                                int((dn+i*90)*16), int(35*16))
 
-            # Etiket
-            p.setPen(QPen(renk, 1)); p.setFont(_FONT_MONO_8)
-            et = (f"DST-{hedef.id:03d}" if hedef.dost
-                  else f"THD-{hedef.id:03d}" if hedef.tehdit
-                  else f"OBJ-{hedef.id:03d}")
+            # Etiket (Profesyonel Format: SADECE Sınıf İsmi)
+            p.setPen(QPen(renk, 1)); p.setFont(_FONT_MONO_9B)
+            et = hedef.sinif.upper() if hedef.sinif else "NESNE"
             p.drawText(sol, ust-14, et)
+            
+            p.setFont(_FONT_MONO_8)
             p.drawText(sol, alt+16, f"{hedef.aci:.1f}°")
             p.drawText(sol, alt+30, f"{hedef.mesafe_tahmini:.0f}m")
             if kilitli and (hedef.delta_x or hedef.delta_y):
