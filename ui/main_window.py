@@ -29,6 +29,7 @@ from core.models import Hedef
 from detection.hsv_detector import HSVAyarlari, RenkDogrulayici
 from detection.hybrid_detector import YoloManager, HibritAlgilayici
 from tracking.tracker import HedefTakipMotoru, PIDKontrolcu
+from tracking.target_controller import ControllerSettings, TargetController
 from communication.serial_manager import ArduinoSeriManager
 from utils.helpers import SimulasyonMotoru, PerformansLog
 from ui.camera_view import KameraGorunumu
@@ -101,6 +102,8 @@ class AnaEkran(QMainWindow):
                                      clamp=(-SERVO_PAN_MAX_DELTA,  SERVO_PAN_MAX_DELTA))
         self.pid_tilt = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
                                      clamp=(-SERVO_TILT_MAX_DELTA, SERVO_TILT_MAX_DELTA))
+        self.kontrol = TargetController(ControllerSettings(kp=PID_KP, kd=PID_KD))
+        self._son_kontrol_sonucu = None
         self._onceki_kilitli_id: Optional[int] = None
 
         # ── Ateş Doğrulama ──
@@ -165,7 +168,8 @@ class AnaEkran(QMainWindow):
 
     def _on_yeni_kare(self, qimg: QImage, tespitler: list, w: int, h: int):
         if not self.kamera_modu: return
-        self.takip.guncelle(tespitler, self.azimut, self.gov, w, h)
+        ref_pan = self._gercek_pan() if hasattr(self, "durum") else self.azimut
+        self.takip.guncelle(tespitler, ref_pan, self.gov, w, h)
         self.goruntu.kare_ayarla(qimg)
         panel_ac = self.hsv_dock.isVisible()
         self.algilayici.debug_aktif = panel_ac
@@ -283,6 +287,41 @@ class AnaEkran(QMainWindow):
         self.pid_kd_lbl = QLabel(f"{PID_KD:.2f}"); self.pid_kd_lbl.setFixedWidth(40)
         self.pid_kd_slider.valueChanged.connect(self._pid_kd_degisti)
         pid_yer.addWidget(QLabel("Kd"),2,0); pid_yer.addWidget(self.pid_kd_slider,2,1); pid_yer.addWidget(self.pid_kd_lbl,2,2)
+        self.ff_slider = QSlider(Qt.Orientation.Horizontal)
+        self.ff_slider.setRange(0, 100); self.ff_slider.setValue(18)
+        self.ff_lbl = QLabel("0.18"); self.ff_lbl.setFixedWidth(40)
+        self.ff_slider.valueChanged.connect(self._ff_degisti)
+        pid_yer.addWidget(QLabel("FF"),3,0); pid_yer.addWidget(self.ff_slider,3,1); pid_yer.addWidget(self.ff_lbl,3,2)
+        self.deadzone_slider = QSlider(Qt.Orientation.Horizontal)
+        self.deadzone_slider.setRange(0, 40); self.deadzone_slider.setValue(SERVO_PIX_DEADZONE)
+        self.deadzone_lbl = QLabel(str(SERVO_PIX_DEADZONE)); self.deadzone_lbl.setFixedWidth(40)
+        self.deadzone_slider.valueChanged.connect(self._deadzone_degisti)
+        pid_yer.addWidget(QLabel("DZ px"),4,0); pid_yer.addWidget(self.deadzone_slider,4,1); pid_yer.addWidget(self.deadzone_lbl,4,2)
+        self.speed_slider = QSlider(Qt.Orientation.Horizontal)
+        self.speed_slider.setRange(20, 240); self.speed_slider.setValue(120)
+        self.speed_lbl = QLabel("120"); self.speed_lbl.setFixedWidth(40)
+        self.speed_slider.valueChanged.connect(self._speed_degisti)
+        pid_yer.addWidget(QLabel("Hiz"),5,0); pid_yer.addWidget(self.speed_slider,5,1); pid_yer.addWidget(self.speed_lbl,5,2)
+        self.accel_slider = QSlider(Qt.Orientation.Horizontal)
+        self.accel_slider.setRange(60, 720); self.accel_slider.setValue(360)
+        self.accel_lbl = QLabel("360"); self.accel_lbl.setFixedWidth(40)
+        self.accel_slider.valueChanged.connect(self._accel_degisti)
+        pid_yer.addWidget(QLabel("Ivme"),6,0); pid_yer.addWidget(self.accel_slider,6,1); pid_yer.addWidget(self.accel_lbl,6,2)
+        self.fire_slider = QSlider(Qt.Orientation.Horizontal)
+        self.fire_slider.setRange(5, 40); self.fire_slider.setValue(ATES_OLU_BOLGE)
+        self.fire_lbl = QLabel(str(ATES_OLU_BOLGE)); self.fire_lbl.setFixedWidth(40)
+        self.fire_slider.valueChanged.connect(self._fire_degisti)
+        pid_yer.addWidget(QLabel("Ates px"),7,0); pid_yer.addWidget(self.fire_slider,7,1); pid_yer.addWidget(self.fire_lbl,7,2)
+        self.yolo_search_slider = QSlider(Qt.Orientation.Horizontal)
+        self.yolo_search_slider.setRange(1, 10); self.yolo_search_slider.setValue(2)
+        self.yolo_search_lbl = QLabel("2"); self.yolo_search_lbl.setFixedWidth(40)
+        self.yolo_search_slider.valueChanged.connect(self._yolo_search_degisti)
+        pid_yer.addWidget(QLabel("YOLO ara"),8,0); pid_yer.addWidget(self.yolo_search_slider,8,1); pid_yer.addWidget(self.yolo_search_lbl,8,2)
+        self.yolo_lock_slider = QSlider(Qt.Orientation.Horizontal)
+        self.yolo_lock_slider.setRange(1, 20); self.yolo_lock_slider.setValue(6)
+        self.yolo_lock_lbl = QLabel("6"); self.yolo_lock_lbl.setFixedWidth(40)
+        self.yolo_lock_slider.valueChanged.connect(self._yolo_lock_degisti)
+        pid_yer.addWidget(QLabel("YOLO kilit"),9,0); pid_yer.addWidget(self.yolo_lock_slider,9,1); pid_yer.addWidget(self.yolo_lock_lbl,9,2)
         sag.addWidget(gb_pid)
 
         # Ateş doğrulama etiketi
@@ -371,6 +410,7 @@ class AnaEkran(QMainWindow):
     def _pid_kp_degisti(self, v):
         kp = v/100.0; self.pid_kp_lbl.setText(f"{kp:.2f}")
         self.pid_pan.kp = kp; self.pid_tilt.kp = kp
+        if hasattr(self, "kontrol"): self.kontrol.settings.kp = kp
 
     def _pid_ki_degisti(self, v):
         ki = v/1000.0; self.pid_ki_lbl.setText(f"{ki:.3f}")
@@ -379,6 +419,35 @@ class AnaEkran(QMainWindow):
     def _pid_kd_degisti(self, v):
         kd = v/100.0; self.pid_kd_lbl.setText(f"{kd:.2f}")
         self.pid_pan.kd = kd; self.pid_tilt.kd = kd
+        if hasattr(self, "kontrol"): self.kontrol.settings.kd = kd
+
+    def _ff_degisti(self, v):
+        val = v/100.0; self.ff_lbl.setText(f"{val:.2f}")
+        if hasattr(self, "kontrol"): self.kontrol.settings.feed_forward = val
+
+    def _deadzone_degisti(self, v):
+        self.deadzone_lbl.setText(str(v))
+        if hasattr(self, "kontrol"): self.kontrol.settings.deadzone_px = float(v)
+
+    def _speed_degisti(self, v):
+        self.speed_lbl.setText(str(v))
+        if hasattr(self, "kontrol"): self.kontrol.settings.max_speed_dps = float(v)
+
+    def _accel_degisti(self, v):
+        self.accel_lbl.setText(str(v))
+        if hasattr(self, "kontrol"): self.kontrol.settings.max_accel_dps2 = float(v)
+
+    def _fire_degisti(self, v):
+        self.fire_lbl.setText(str(v))
+        if hasattr(self, "kontrol"): self.kontrol.settings.fire_error_px = float(v)
+
+    def _yolo_search_degisti(self, v):
+        self.yolo_search_lbl.setText(str(v))
+        self.algilayici.yolo_aralik_arama = int(v)
+
+    def _yolo_lock_degisti(self, v):
+        self.yolo_lock_lbl.setText(str(v))
+        self.algilayici.yolo_aralik_kilit = int(v)
 
     def _hsv_toggle(self):
         self.hsv_dock.setVisible(not self.hsv_dock.isVisible())
@@ -391,8 +460,9 @@ class AnaEkran(QMainWindow):
     def _ates_et(self):
         self.goruntu.ates_efekti()
         hedefler = self.takip.hedefler if self.kamera_modu else self.simulasyon.hedefler
+        pan_ref = self._gercek_pan()
         adaylar  = [h for h in hedefler
-                    if h.tehdit and not h.vuruldu and abs(h.aci - self.azimut) <= self.gov/2]
+                    if h.tehdit and not h.vuruldu and abs(h.aci - pan_ref) <= self.gov/2]
         if adaylar:
             en_yakin = min(adaylar, key=lambda h: h.mesafe_tahmini)
             en_yakin.vuruldu = True; en_yakin.yok_olma_sayaci = 45
@@ -427,6 +497,12 @@ class AnaEkran(QMainWindow):
         self.serial_combo_x.setEnabled(True); self.serial_combo_y.setEnabled(True)
         self.baud_spin.setEnabled(True)
 
+    def _gercek_pan(self):
+        return self.seri.encoder_pan if self.seri.encoder_pan is not None else self.durum.servo_pan
+
+    def _gercek_tilt(self):
+        return self.seri.encoder_tilt if self.seri.encoder_tilt is not None else self.durum.servo_tilt
+
     def keyPressEvent(self, event):
         k = event.key()
         if   k == Qt.Key.Key_Space: self._ates_et()
@@ -452,6 +528,9 @@ class AnaEkran(QMainWindow):
         while self._fps_kareler and simdi - self._fps_kareler[0] > 1.0:
             self._fps_kareler.popleft()
         fps = len(self._fps_kareler)
+        self.seri.telemetri_oku()
+        pan_ref = self._gercek_pan()
+        tilt_ref = self._gercek_tilt()
 
         hedefler: List[Hedef] = []
         if self.kamera_modu:
@@ -468,14 +547,16 @@ class AnaEkran(QMainWindow):
         oncelikli_hedef = None
         uygun = [t for t in hedefler
                  if t.tehdit and not t.vuruldu
-                 and abs(t.aci - self.azimut) <= self.gov/2]
+                 and abs(t.aci - pan_ref) <= self.gov/2]
         if uygun:
             oncelikli_hedef = max(uygun, key=lambda t: t.oncelik_puani)
 
         kilitli_id = oncelikli_hedef.id if oncelikli_hedef else None
+        self.algilayici.kilit_aktif = kilitli_id is not None
         self.goruntu._kilitli_id = kilitli_id
         if kilitli_id != self._onceki_kilitli_id:
             self.pid_pan.sifirla(); self.pid_tilt.sifirla()
+            self.kontrol.reset()
             self._merkez_giris_zamani = None; self._ates_hazir = False
             self._onceki_kilitli_id = kilitli_id
             self.ates_durum_lbl.setText("🎯 ATEŞ: HAZIR DEĞİL")
@@ -502,7 +583,7 @@ class AnaEkran(QMainWindow):
                     if hn > 60:
                         frame_edge_risk = min(1.0, (abs(delta_x)/et)**1.5)
             else:
-                delta_x = (oncelikli_hedef.aci - self.azimut) * (frame_w / self.gov)
+                delta_x = (oncelikli_hedef.aci - pan_ref) * (frame_w / self.gov)
                 delta_y = (oncelikli_hedef.yukselti_aci - 0.0)  * (frame_h / 22.5)
                 onleme_x = frame_w/2.0 + delta_x
                 onleme_y = frame_h/2.0 - delta_y
@@ -559,6 +640,30 @@ class AnaEkran(QMainWindow):
             target_pan  = self.durum.servo_pan
             target_tilt = self.durum.servo_tilt
 
+        kontrol_sonucu = None
+        if oncelikli_hedef:
+            hedef_yasi = max(0.0, simdi - oncelikli_hedef.dogum_zamani) if oncelikli_hedef.dogum_zamani else 0.0
+            tespit_yasi = max(0.0, simdi - oncelikli_hedef.son_gorulme) if oncelikli_hedef.son_gorulme else 0.0
+            kontrol_sonucu = self.kontrol.update(
+                delta_x=delta_x,
+                delta_y=delta_y,
+                target_vx=oncelikli_hedef.hiz_x,
+                target_vy=oncelikli_hedef.hiz_y,
+                frame_w=frame_w,
+                frame_h=frame_h,
+                current_pan=self._gercek_pan(),
+                current_tilt=self._gercek_tilt(),
+                target_age_s=hedef_yasi,
+                detection_age_s=tespit_yasi,
+                now=simdi,
+            )
+            target_pan = kontrol_sonucu.pan
+            target_tilt = kontrol_sonucu.tilt
+        else:
+            self.kontrol.reset()
+            target_pan = self._gercek_pan()
+            target_tilt = self._gercek_tilt()
+
         target_pan  = max(SERVO_PAN_MIN,  min(SERVO_PAN_MAX,  target_pan))
         target_tilt = max(SERVO_TILT_MIN, min(SERVO_TILT_MAX, target_tilt))
 
@@ -585,6 +690,15 @@ class AnaEkran(QMainWindow):
             self._ates_hazir = False
 
         # Ateş UI güncelle
+        ates_neden = "hedef_yok"
+        if kontrol_sonucu is not None:
+            encoder_stabil = not (self.seri.pan_hareketli or self.seri.tilt_hareketli)
+            self._ates_hazir = kontrol_sonucu.fire_ready and encoder_stabil
+            ates_neden = kontrol_sonucu.fire_reason if encoder_stabil else "encoder_moving"
+        elif oncelikli_hedef:
+            self._ates_hazir = False
+            ates_neden = "no_control"
+
         if self._ates_hazir:
             self.ates_durum_lbl.setText("🎯 ATEŞ: HAZIR ✓✓✓")
             self.ates_durum_lbl.setStyleSheet(
@@ -611,7 +725,11 @@ class AnaEkran(QMainWindow):
         tilt_degisti = _son_tilt is None or abs(self.durum.servo_tilt - _son_tilt) > _OLUBANT
 
         if pan_degisti or tilt_degisti:
-            self.seri.gonder(self.durum.servo_pan, self.durum.servo_tilt)
+            self.seri.gonder(
+                self.durum.servo_pan,
+                self.durum.servo_tilt,
+                self.kontrol.settings.max_speed_dps,
+            )
             self._son_gonderilen_pan  = self.durum.servo_pan
             self._son_gonderilen_tilt = self.durum.servo_tilt
 
@@ -621,8 +739,18 @@ class AnaEkran(QMainWindow):
             tehdit_sayisi=sum(1 for h in hedefler if h.tehdit),
             kilitli_id=kilitli_id, delta_x=delta_x, delta_y=delta_y,
             servo_pan=target_pan, servo_tilt=target_tilt,
-            algilama_modu="Hibrit", ates_hazir=self._ates_hazir,
-            oncelik_puani=oncelikli_hedef.oncelik_puani if oncelikli_hedef else 0.0)
+            algilama_modu=self.algilayici.son_mod, ates_hazir=self._ates_hazir,
+            oncelik_puani=oncelikli_hedef.oncelik_puani if oncelikli_hedef else 0.0,
+            ates_neden=ates_neden,
+            yolo_ms=self.algilayici.son_yolo_ms,
+            hsv_ms=self.algilayici.son_hsv_ms,
+            algilama_ms=self.algilayici.son_algilama_ms,
+            hedef_yasi_s=(simdi - oncelikli_hedef.dogum_zamani) if (oncelikli_hedef and oncelikli_hedef.dogum_zamani) else 0.0,
+            tespit_yasi_s=(simdi - oncelikli_hedef.son_gorulme) if (oncelikli_hedef and oncelikli_hedef.son_gorulme) else 0.0,
+            pan_hiz_dps=kontrol_sonucu.pan_speed if kontrol_sonucu else 0.0,
+            tilt_hiz_dps=kontrol_sonucu.tilt_speed if kontrol_sonucu else 0.0,
+            encoder_pan="" if self.seri.encoder_pan is None else f"{self.seri.encoder_pan:.2f}",
+            encoder_tilt="" if self.seri.encoder_tilt is None else f"{self.seri.encoder_tilt:.2f}")
 
         # ── Widget Güncelle ──
         self.goruntu.azimut      = self.durum.servo_pan
@@ -634,7 +762,7 @@ class AnaEkran(QMainWindow):
         self.radar.azimut = self.durum.servo_pan
         self.radar.gov    = self.gov
         self.radar.hedefleri_ayarla(hedefler)
-        self.durum.azimut      = self.azimut
+        self.durum.azimut      = pan_ref
         self.durum.gov         = self.gov
         self.durum.kamera_modu = self.kamera_modu
         self.durum._ates_hazir = self._ates_hazir

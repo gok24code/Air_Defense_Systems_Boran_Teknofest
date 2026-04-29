@@ -1,107 +1,117 @@
 #include <Arduino.h>
 
-// ── Pinler ──
-const int STEP_PIN   = 3;
-const int DIR_PIN    = 2;   // D2 — sürücü DIR pinine bağlı
+const int STEP_PIN = 3;
+const int DIR_PIN  = 2;
 
-// ── Yön Kalibrasyonu ──
 const bool TERS_YON = true;
+const bool USE_ENCODER = false; // Encoder eklenince okuEncoderAci() icini donanima gore doldur.
 
-// ── Kalibrasyon ──
-const float ADIM_PER_DERECE = 2.22;  // 1/4 step varsayılan
-
-// Tek komutta maksimum fiziksel hareket sınırı (sıçrama önleyici)
-const float MAX_ADIM_DERECE = 10.0;
-
+const float ADIM_PER_DERECE = 2.22;
 const float PAN_MIN = 0.0;
 const float PAN_MAX = 135.0;
+const float OLU_BOLGE = 0.20;
+const float DEFAULT_MAX_SPEED_DPS = 120.0;
 
-// ── Ölü Bölge ──
-// Bu açı farkının altındaki hareketler yoksayılır → titreme önlenir
-const float OLU_BOLGE = 0.4;  // derece
-
-// ── Dinamik Hız Eşikleri ──
-// Adım sayısı büyükse (uzakta) → hızlı; küçükse (yakında) → yavaş
-// Yakınlık tabanlı yavaşlama: hedefe yaklaştıkça motor yavaşlar
-const int   HIZ_ESIK_HIZLI   = 18;   // bu adımın üstü → hızlı mod
-const int   HIZ_ESIK_ORTA    = 7;    // bu adımın üstü → orta mod
-const unsigned int GECIKME_HIZLI = 380;  // µs/yarı-adım (uzak hedef)
-const unsigned int GECIKME_ORTA  = 700;  // µs/yarı-adım
-const unsigned int GECIKME_YAVAS = 1100; // µs/yarı-adım (yakın hedef, hassas)
-
-// ── Durum ──
 float mevcutAci = 67.5;
-String gelen    = "";
+float hedefAci = 67.5;
+float hizLimitiDps = DEFAULT_MAX_SPEED_DPS;
+int sonSeq = 0;
 
-void setup() {
-  Serial.begin(115200);
-  pinMode(STEP_PIN, OUTPUT);
-  pinMode(DIR_PIN,  OUTPUT);
-  Serial.println("X-PAN HAZIR");
+String gelen = "";
+unsigned long sonStepUs = 0;
+unsigned long sonTelemetriMs = 0;
+
+float okuEncoderAci() {
+  // Kapali cevrim icin encoder acisini derece olarak dondur.
+  // Simdilik acik cevrim yedek: attigimiz step hesabina guvenir.
+  return mevcutAci;
 }
 
-void adimAt(int adimSayisi, bool ileri) {
-  if (adimSayisi <= 0) return;
-  digitalWrite(DIR_PIN, ileri ? HIGH : LOW);
+void yeniKomut(String komut) {
+  komut.trim();
+  if (komut == "F1") {
+    Serial.println("ATES");
+    return;
+  }
+  if (!komut.startsWith("P")) return;
 
-  // Yakınlık tabanlı hız: az adım = yavaş = hedef yakın
-  unsigned int gecikme;
-  if      (adimSayisi >= HIZ_ESIK_HIZLI) gecikme = GECIKME_HIZLI;
-  else if (adimSayisi >= HIZ_ESIK_ORTA)  gecikme = GECIKME_ORTA;
-  else                                    gecikme = GECIKME_YAVAS;
-
-  for (int i = 0; i < adimSayisi; i++) {
-    digitalWrite(STEP_PIN, HIGH);
-    delayMicroseconds(gecikme);
-    digitalWrite(STEP_PIN, LOW);
-    delayMicroseconds(gecikme);
+  int c1 = komut.indexOf(',');
+  int c2 = komut.indexOf(',', c1 + 1);
+  if (c1 > 1 && c2 > c1) {
+    sonSeq = komut.substring(1, c1).toInt();
+    hedefAci = constrain(komut.substring(c1 + 1, c2).toFloat(), PAN_MIN, PAN_MAX);
+    hizLimitiDps = max(5.0, komut.substring(c2 + 1).toFloat());
+  } else {
+    // Eski protokol yedegi: P067.5
+    hedefAci = constrain(komut.substring(1).toFloat(), PAN_MIN, PAN_MAX);
+    hizLimitiDps = DEFAULT_MAX_SPEED_DPS;
   }
 }
 
-void hedefeGit(float hedefAci) {
-  hedefAci = constrain(hedefAci, PAN_MIN, PAN_MAX);
-  float fark = hedefAci - mevcutAci;
-
-  // Ölü bölge: küçük salınımları yoksay
-  if (abs(fark) < OLU_BOLGE) return;
-
-  // Tek komutta maksimum hareket sınırı (sıçrama önleyici)
-  if      (fark >  MAX_ADIM_DERECE) fark =  MAX_ADIM_DERECE;
-  else if (fark < -MAX_ADIM_DERECE) fark = -MAX_ADIM_DERECE;
-
-  int adim = (int)(abs(fark) * ADIM_PER_DERECE);
-  bool ileri = (fark > 0);
-  if (TERS_YON) ileri = !ileri;
-
-  adimAt(adim, ileri);
-  mevcutAci += fark;
-}
-
-void loop() {
-  // ── Last Command Priority ──
-  // Buffer'daki TÜM komutları oku; yalnızca EN SON tam komutu işle.
-  // Python 50 Hz gönderim + motor bloklama süresinde biriken eski
-  // komutlar otomatik çöpe gider → "PID hunting" ortadan kalkar.
-  String sonKomut = "";
-
+void seriOku() {
   while (Serial.available()) {
     char c = Serial.read();
     if (c == '\n') {
-      gelen.trim();
-      if (gelen.length() > 0) sonKomut = gelen;  // her '\n'de güncelle
+      if (gelen.length() > 0) yeniKomut(gelen);
       gelen = "";
     } else {
       gelen += c;
     }
   }
+}
 
-  // Yalnızca en güncel komutu çalıştır
-  if (sonKomut.length() > 0) {
-    if (sonKomut.startsWith("P")) {
-      float aci = sonKomut.substring(1).toFloat();
-      hedefeGit(aci);
-    } else if (sonKomut == "F1") {
-      Serial.println("ATES");
-    }
-  }
+void stepGuncelle() {
+  if (USE_ENCODER) mevcutAci = okuEncoderAci();
+
+  float hata = hedefAci - mevcutAci;
+  if (abs(hata) < OLU_BOLGE) return;
+
+  bool ileri = hata > 0;
+  if (TERS_YON) ileri = !ileri;
+  digitalWrite(DIR_PIN, ileri ? HIGH : LOW);
+
+  float adimPerSaniye = max(1.0, hizLimitiDps * ADIM_PER_DERECE);
+  unsigned long aralikUs = (unsigned long)(1000000.0 / adimPerSaniye);
+  unsigned long simdi = micros();
+  if (simdi - sonStepUs < aralikUs) return;
+  sonStepUs = simdi;
+
+  digitalWrite(STEP_PIN, HIGH);
+  delayMicroseconds(3);
+  digitalWrite(STEP_PIN, LOW);
+
+  float delta = 1.0 / ADIM_PER_DERECE;
+  mevcutAci += (hata > 0) ? delta : -delta;
+  mevcutAci = constrain(mevcutAci, PAN_MIN, PAN_MAX);
+}
+
+void telemetriGonder() {
+  unsigned long simdi = millis();
+  if (simdi - sonTelemetriMs < 20) return;
+  sonTelemetriMs = simdi;
+
+  float aci = USE_ENCODER ? okuEncoderAci() : mevcutAci;
+  float hata = hedefAci - aci;
+  int moving = abs(hata) >= OLU_BOLGE ? 1 : 0;
+  Serial.print("X,");
+  Serial.print(sonSeq);
+  Serial.print(",");
+  Serial.print(aci, 2);
+  Serial.print(",");
+  Serial.print(hata, 2);
+  Serial.print(",");
+  Serial.println(moving);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(STEP_PIN, OUTPUT);
+  pinMode(DIR_PIN, OUTPUT);
+  Serial.println("X-PAN HAZIR");
+}
+
+void loop() {
+  seriOku();
+  stepGuncelle();
+  telemetriGonder();
 }

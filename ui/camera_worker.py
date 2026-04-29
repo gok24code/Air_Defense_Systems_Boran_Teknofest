@@ -67,7 +67,15 @@ class KameraWorker(QThread):
                 kare = cv2.flip(kare, 1)
 
             uzak_mod = self.takip.uzak_nesneler_var if self.takip else False
-            tespitler = self.algilayici.algila(kare, uzak_nesneler=uzak_mod)
+            try:
+                tespitler = self.algilayici.algila(kare, uzak_nesneler=uzak_mod)
+                # Safeguard: max 50 detection per frame
+                if len(tespitler) > 50:
+                    print(f"[UYARI] Cok fazla tespit ({len(tespitler)}) — ilk 50'yi al")
+                    tespitler = tespitler[:50]
+            except Exception as e:
+                print(f"[HATA] Detection exception: {e}")
+                tespitler = []
 
             rgb = cv2.cvtColor(kare, cv2.COLOR_BGR2RGB)
             h, w, ch = rgb.shape

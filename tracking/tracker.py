@@ -113,6 +113,7 @@ class HedefTakipMotoru:
         self._uzak_nesneler: set = set()
 
     def guncelle(self, tespitler, azimut, gov, gen, yuk):
+        simdi = time.time()
         eslenmis: set = set()
 
         for hedef in self.hedefler:
@@ -174,6 +175,9 @@ class HedefTakipMotoru:
                 hedef.filtered_x, hedef.filtered_y = ema_x, ema_y
                 hedef.genislik  = t[2]; hedef.yukseklik = t[3]; hedef.alan = t[4]
                 hedef.kayip_kare = 0
+                if hedef.dogum_zamani <= 0:
+                    hedef.dogum_zamani = simdi
+                hedef.son_gorulme = simdi
                 renk = t[7] if len(t) > 7 else "kirmizi"
                 hedef.renk_sinif = renk
                 hedef.dost = renk in ("mavi", "yesil")
@@ -242,6 +246,7 @@ class HedefTakipMotoru:
                 kaynak=t[8] if len(t) > 8 else "hsv",
                 kilit_tipi=t[9] if len(t) > 9 else "",
                 filtered_x=float(cx), filtered_y=float(cy),
+                dogum_zamani=simdi, son_gorulme=simdi,
                 yolo_x1=yolo_x1, yolo_y1=yolo_y1, yolo_x2=yolo_x2, yolo_y2=yolo_y2,
                 hsv_box_x=roi_x+hsv_bbx, hsv_box_y=roi_y+hsv_bby, hsv_box_w=hsv_bbw, hsv_box_h=hsv_bbh,
             ))

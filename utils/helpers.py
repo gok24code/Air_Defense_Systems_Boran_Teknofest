@@ -65,14 +65,21 @@ class PerformansLog:
                 "zaman_ms", "fps", "hedef_sayisi", "tehdit_sayisi",
                 "kilitli_id", "delta_x", "delta_y",
                 "servo_pan", "servo_tilt", "algilama_modu",
-                "ates_hazir", "oncelik_puani"])
+                "ates_hazir", "ates_neden", "oncelik_puani",
+                "yolo_ms", "hsv_ms", "algilama_ms",
+                "hedef_yasi_s", "tespit_yasi_s",
+                "pan_hiz_dps", "tilt_hiz_dps", "encoder_pan", "encoder_tilt"])
             print(f"[LOG] {dosya_adi}")
         except (OSError, IOError) as e:
             print(f"[LOG HATA] {e}"); self.aktif = False
 
     def kaydet(self, fps, hedef_sayisi, tehdit_sayisi, kilitli_id,
                delta_x, delta_y, servo_pan, servo_tilt,
-               algilama_modu, ates_hazir, oncelik_puani):
+               algilama_modu, ates_hazir, oncelik_puani,
+               ates_neden="", yolo_ms=0.0, hsv_ms=0.0, algilama_ms=0.0,
+               hedef_yasi_s=0.0, tespit_yasi_s=0.0,
+               pan_hiz_dps=0.0, tilt_hiz_dps=0.0,
+               encoder_pan="", encoder_tilt=""):
         if not self.aktif or not self._writer or not self._dosya or self._dosya.closed: return
         try:
             zaman_ms = int((time.time() - self._baslangic) * 1000)
@@ -80,7 +87,11 @@ class PerformansLog:
                 zaman_ms, f"{fps:.0f}", hedef_sayisi, tehdit_sayisi,
                 kilitli_id or "", f"{delta_x:.1f}", f"{delta_y:.1f}",
                 f"{servo_pan:.2f}", f"{servo_tilt:.2f}",
-                algilama_modu, ates_hazir, f"{oncelik_puani:.2f}"])
+                algilama_modu, ates_hazir, ates_neden, f"{oncelik_puani:.2f}",
+                f"{yolo_ms:.2f}", f"{hsv_ms:.2f}", f"{algilama_ms:.2f}",
+                f"{hedef_yasi_s:.3f}", f"{tespit_yasi_s:.3f}",
+                f"{pan_hiz_dps:.2f}", f"{tilt_hiz_dps:.2f}",
+                encoder_pan, encoder_tilt])
         except OSError:
             pass
 

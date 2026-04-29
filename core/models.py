@@ -51,6 +51,8 @@ class Hedef:
     onleme_aci: float = 0.0
     onleme_yuk: float = 0.0
     merkez_suresi: float = 0.0
+    dogum_zamani: float = 0.0
+    son_gorulme: float = 0.0
     # YOLO Kutusu Koordinatları
     yolo_x1: int = 0
     yolo_y1: int = 0
