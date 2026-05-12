@@ -15,7 +15,7 @@ except (ImportError, ModuleNotFoundError) as e:
     YOLO_MEVCUT = False
     print(f"[BİLGİ] ultralytics yüklenemedi — sadece HSV modu: {e}")
 
-from detection.hsv_detector import HSVAyarlari, KirmiziAlgilayici, RenkDogrulayici
+from detection.hsv_detector import HSVAyarlari, BeyazAlgilayici, RenkDogrulayici
 
 
 class YoloManager:
@@ -85,15 +85,15 @@ class YoloManager:
 
 
 class HibritAlgilayici:
-    """YOLOv11 gövde tespiti + HSV balon araması hiyerarşik yapısı."""
+    """YOLOv11 gövde tespiti + HSV beyaz hedef araması hiyerarşik yapısı."""
 
     def __init__(self, hsv_ayar: HSVAyarlari,
                  yolo: Optional[YoloManager] = None,
                  renk: Optional[RenkDogrulayici] = None):
-        self.hsv_algilayici = KirmiziAlgilayici(hsv_ayar)
+        self.hsv_algilayici = BeyazAlgilayici(hsv_ayar)
         self.yolo = yolo
         self.renk = renk
-        self.hsv_sadece_mod = False  # True → sadece HSV kırmızı, YOLO atla
+        self.hsv_sadece_mod = False  # True → sadece HSV beyaz, YOLO atla
 
     @property
     def debug_aktif(self): return self.hsv_algilayici.debug_aktif
@@ -107,7 +107,7 @@ class HibritAlgilayici:
     def son_konturlar(self): return self.hsv_algilayici.son_konturlar
 
     def algila(self, kare: np.ndarray, uzak_nesneler=False) -> List[Tuple]:
-        # HSV-sadece mod: YOLO atla, tüm karede kırmızı HSV ara
+        # HSV-sadece mod: YOLO atla, tüm karede beyaz HSV ara
         if self.hsv_sadece_mod:
             return self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
 
@@ -122,35 +122,31 @@ class HibritAlgilayici:
             roi = kare[y1:y2, x1:x2]
 
             # ── Adım 1: Blob tespiti — hassas hedef merkezi ──
-            # YOLO kutusunun içinde kırmızı şekil bul (balon, işaret).
+            # YOLO kutusunun içinde beyaz şekil bul.
             # Başarılıysa servo o noktaya kilitlenir (HASSAS mod).
-            balon_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
-            print(f"  [{idx}] ROI:{roi.shape} → HSV bulduğu: {len(balon_sonuclar)} kırmızı")
-            if balon_sonuclar:
-                balon = max(balon_sonuclar, key=lambda b: b[4])
-                bbx, bby, bbw, bbh, _, _ = balon
+            beyaz_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
+            print(f"  [{idx}] ROI:{roi.shape} → HSV bulduğu: {len(beyaz_sonuclar)} beyaz")
+            
+            hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh = 0, 0, 0, 0
+            if beyaz_sonuclar:
+                beyaz = max(beyaz_sonuclar, key=lambda b: b[4])
+                bbx, bby, bbw, bbh, _, _ = beyaz
                 hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh = bbx, bby, bbw, bbh
                 target_x = bx + bbx + bbw // 2
                 target_y = by + bby + bbh // 2
-                kilit_tipi = "HASSAS (BALON)"
+                kilit_tipi = "HASSAS (BEYAZ)"
             else:
                 target_x = bx + bw // 2
                 target_y = by + bh // 2
                 kilit_tipi = "GOVDE"
 
             # ── Adım 2: Düşman/dost kararı (renk sınıflandırma) ──
-            # Öncelik sırası:
-            #  1. Blob tespiti başarılı → ROI'de kırmızı şekil bulundu → düşman
-            #  2. kirmizi_var_mi: oran filtrelerinden kaçan küçük kırmızı
-            #     (bayrak, işaret) mutlak piksel alanı ile tespit → düşman
-            #  3. Mavi/yeşil dost işareti kontrol et
-            #  4. Hiçbir renk bulunamadı → bilinmiyor (nötr)
-            if balon_sonuclar:
-                renk_dur = "kirmizi"
-            elif self.renk and self.renk.kirmizi_var_mi(roi):
-                renk_dur = "kirmizi"
+            if beyaz_sonuclar:
+                renk_dur = "beyaz"
+            elif self.renk and self.renk.beyaz_var_mi(roi):
+                renk_dur = "beyaz"
             elif self.renk:
-                # Kırmızı yok — mavi/yeşil dost işareti mi? Orijinal YOLO kutusu
+                # Beyaz yok — mavi/yeşil dost işareti mi?
                 renk_dur = self.renk.siniflandir(kare, bx, by, bw, bh)
             else:
                 renk_dur = "bilinmiyor"

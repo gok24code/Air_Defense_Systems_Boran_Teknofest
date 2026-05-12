@@ -15,6 +15,7 @@ from core.constants import (
     COL_BG, COL_CYAN, COL_CYAN_DIM, COL_CYAN_MID,
     COL_RED, COL_RED_MID,
     COL_GREEN, COL_AMBER, COL_BLUE,
+    COL_WHITE, COL_WHITE_MID, COL_WHITE_DIM,
     COL_GRID, COL_GRID_MAJOR, COL_TEXT,
     _FONT_MONO_7, _FONT_MONO_8, _FONT_MONO_9B, _FONT_MONO_10, _FONT_MONO_10B,
     MIN_AZIMUT, MAX_AZIMUT, MERKEZ_AZIMUT, VARSAYILAN_GOV,
@@ -141,14 +142,13 @@ class KameraGorunumu(QWidget):
                 renk = COL_CYAN
 
             kilitli     = hedef.id == self._kilitli_id
-            # HASSAS KİLİT: kırmızı balon tespit edildi ve servo o noktaya kilitlendi
-            hassas_kilit = kilitli and "BALON" in hedef.kilit_tipi
+            # HASSAS KİLİT: beyaz hedef tespit edildi ve servo o noktaya kilitlendi
+            hassas_kilit = kilitli and "BEYAZ" in hedef.kilit_tipi
 
             # ── Çerçeve rengi — Hava Savunma Renk Semantiği ──
-            # KIRMIZI = düşman (her zaman), YEŞİL = dost, AMBER = bilinmiyor kilitli
-            # Düşman kilitliyken ASLA yeşil olmaz; yeşil = dost anlamına gelir.
+            # BEYAZ = düşman/hassas, YEŞİL = dost, AMBER = bilinmiyor kilitli
             if hedef.tehdit:
-                cizim_renk = COL_RED          # düşman: daima kırmızı
+                cizim_renk = COL_WHITE if "BEYAZ" in hedef.kilit_tipi else COL_RED
             elif hedef.dost:
                 cizim_renk = renk             # dost: mavi veya yeşil
             elif kilitli:
@@ -200,56 +200,53 @@ class KameraGorunumu(QWidget):
                 p.setFont(_FONT_MONO_9B)
                 p.drawText(sol, ust - 30, kilit_txt)
 
-<<<<<<< HEAD
             # ── Tehdit halkaları ──
             if hedef.tehdit:
                 dn = (self._tik * 2.5 + hedef.id * 31) % 360
-=======
-            # HSV Hassas Kilitlenme Kutusu (YOLO içindeki kırmızı nesne)
-            if kilitli and hedef.hsv_box_w > 0 and hedef.hsv_box_h > 0:
-                if self.kamera_modu and self._kare is not None:
-                    kw, kh = self._kare.width(), self._kare.height()
-                    hsv_sol = int(hedef.hsv_box_x * w / max(kw, 1))
-                    hsv_ust = int(hedef.hsv_box_y * h / max(kh, 1))
-                    hsv_sag = int((hedef.hsv_box_x + hedef.hsv_box_w) * w / max(kw, 1))
-                    hsv_alt = int((hedef.hsv_box_y + hedef.hsv_box_h) * h / max(kh, 1))
-                    p.setPen(QPen(COL_GREEN, 2))
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.drawRect(hsv_sol, hsv_ust, hsv_sag - hsv_sol, hsv_alt - hsv_ust)
->>>>>>> 0f15c8b2c691989f74b7e5c5aea3306556204a8f
+
+                # HSV Hassas Kilitlenme Kutusu (YOLO içindeki beyaz nesne)
+                if kilitli and hedef.hsv_box_w > 0 and hedef.hsv_box_h > 0:
+                    if self.kamera_modu and self._kare is not None:
+                        kw, kh = self._kare.width(), self._kare.height()
+                        hsv_sol = int(hedef.hsv_box_x * w / max(kw, 1))
+                        hsv_ust = int(hedef.hsv_box_y * h / max(kh, 1))
+                        hsv_sag = int((hedef.hsv_box_x + hedef.hsv_box_w) * w / max(kw, 1))
+                        hsv_alt = int((hedef.hsv_box_y + hedef.hsv_box_h) * h / max(kh, 1))
+                        p.setPen(QPen(COL_GREEN, 2))
+                        p.setBrush(Qt.BrushStyle.NoBrush)
+                        p.drawRect(hsv_sol, hsv_ust, hsv_sag - hsv_sol, hsv_alt - hsv_ust)
 
                 if hassas_kilit:
-                    # ── HASSAS KİLİT: Kırmızı balonun TAM üzerinde sıkı halkalar ──
-                    # hedef.x/y = balon merkezi (hybrid_detector HASSAS modda bu noktayı verir)
-                    # Boyut sabit (piksel), YOLO kutusu büyüklüğünden bağımsız.
+                    # ── HASSAS KİLİT: Beyaz hedef TAM üzerinde sıkı halkalar ──
+                    # hedef.x/y = beyaz merkez (hybrid_detector HASSAS modda bu noktayı verir)
                     #
                     # Katman 1 — İç sabit çember (kesin konum göstergesi)
-                    p.setPen(QPen(COL_RED, 2.0))
+                    p.setPen(QPen(COL_WHITE, 2.0))
                     p.setBrush(Qt.BrushStyle.NoBrush)
                     p.drawEllipse(QPointF(bx, by), 14, 14)
 
                     # Katman 2 — İç dönen yaylar: 4 adet, 40°, r=22, saat yönü
-                    col_ic = QColor(255, 0, 0, 230)
+                    col_ic = QColor(255, 255, 255, 230)
                     p.setPen(QPen(col_ic, 2.2))
                     for i in range(4):
                         p.drawArc(QRectF(bx - 22, by - 22, 44, 44),
                                   int((dn + i * 90) * 16), int(40 * 16))
 
                     # Katman 3 — Dış dönen yaylar: 4 adet, 28°, r=34, saat yönünün tersi
-                    col_dis = QColor(255, 50, 50, 150)
+                    col_dis = QColor(255, 255, 255, 150)
                     p.setPen(QPen(col_dis, 1.5))
                     for i in range(4):
                         p.drawArc(QRectF(bx - 34, by - 34, 68, 68),
                                   int((-dn + i * 90) * 16), int(28 * 16))
 
-                    # Merkez dolu nokta — tam balon konumu
+                    # Merkez dolu nokta — tam hedef konumu
                     p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QBrush(COL_RED))
+                    p.setBrush(QBrush(COL_WHITE))
                     p.drawEllipse(QPointF(bx, by), 4, 4)
                     p.setBrush(Qt.BrushStyle.NoBrush)
 
                     # "HASSAS" etiketi
-                    p.setPen(QPen(COL_RED, 1))
+                    p.setPen(QPen(COL_WHITE, 1))
                     p.setFont(_FONT_MONO_7)
                     p.drawText(bx + 18, by + 4, "HASSAS")
 

@@ -64,6 +64,9 @@ COL_BLUE_DIM   = QColor(0, 136, 255, 50)
 COL_BLUE_MID   = QColor(0, 136, 255, 110)
 COL_GREEN_DIM  = QColor(0, 255, 102, 50)
 COL_GREEN_MID  = QColor(0, 255, 102, 110)
+COL_WHITE      = QColor("#FFFFFF")
+COL_WHITE_DIM  = QColor(255, 255, 255, 50)
+COL_WHITE_MID  = QColor(255, 255, 255, 110)
 
 # ── Ön-hesaplanmış QFont nesneleri ──
 _FONT_MONO_7   = QFont(FONT_MONO, 7)

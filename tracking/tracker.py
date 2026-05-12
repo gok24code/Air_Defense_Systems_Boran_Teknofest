@@ -174,10 +174,11 @@ class HedefTakipMotoru:
                 hedef.filtered_x, hedef.filtered_y = ema_x, ema_y
                 hedef.genislik  = t[2]; hedef.yukseklik = t[3]; hedef.alan = t[4]
                 hedef.kayip_kare = 0
-                renk = t[7] if len(t) > 7 else "kirmizi"
+                renk = t[7] if len(t) > 7 else "beyaz"
                 hedef.renk_sinif = renk
                 hedef.dost = renk in ("mavi", "yesil")
-                hedef.tehdit = (renk == "kirmizi")
+                hedef.tehdit = (renk == "beyaz")
+
                 hedef.sinif  = t[5] if len(t) > 5 else ""
                 hedef.guven  = t[6] if len(t) > 6 else 0.0
                 hedef.kaynak = t[8] if len(t) > 8 else "hsv"
@@ -210,7 +211,7 @@ class HedefTakipMotoru:
             if ti in eslenmis: continue
             self._id += 1
             cx, cy = t[0]+t[2]//2, t[1]+t[3]//2
-            renk = t[7] if len(t) > 7 else "kirmizi"
+            renk = t[7] if len(t) > 7 else "beyaz"
             kf = KalmanTakip(); kf.baslat(float(cx), float(cy))
             self._kalmanlar[self._id] = kf
             self._konum_gecmisi[self._id] = deque(maxlen=4)
@@ -234,7 +235,7 @@ class HedefTakipMotoru:
                 mesafe_tahmini=self._mesafe(t[4]),
                 aci=self._px_aci(cx, azimut, gov, gen),
                 yukselti_aci=self._px_yukselti(cy, yuk),
-                tehdit=(renk == "kirmizi"),
+                tehdit=(renk == "beyaz"),
                 sinif=t[5] if len(t) > 5 else "",
                 guven=t[6] if len(t) > 6 else 0.0,
                 renk_sinif=renk,
@@ -264,7 +265,7 @@ class HedefTakipMotoru:
                     else 40  if ("iha" in s or "heli" in s) else 0
             
             # Hassas kilit bonusu
-            lock_p = 40 if "BALON" in h.kilit_tipi else 0
+            lock_p = 40 if "BEYAZ" in h.kilit_tipi else 0
             # Kararlılık puanı
             stab_p = (1.0 - h.kayip_kare / self.maks_kayip) * 30
             # Güven puanı
