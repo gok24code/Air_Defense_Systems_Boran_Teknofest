@@ -1,91 +1,111 @@
 """
-YOLO çoklu model yöneticisi ve Hibrit (YOLO + HSV) algılayıcı.
+YOLOv11 yoneticisi ve Hibrit (YOLO + HSV) algilayici.
 """
+import math
 import os
+import traceback
 from pathlib import Path
-from typing import List, Tuple, Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 
-# YOLO koşullu import
 try:
     from ultralytics import YOLO
     YOLO_MEVCUT = True
 except (ImportError, ModuleNotFoundError) as e:
     YOLO_MEVCUT = False
-    print(f"[BİLGİ] ultralytics yüklenemedi — sadece HSV modu: {e}")
+    print(f"[BILGI] ultralytics yuklenemedi - sadece HSV modu: {e}")
 
 from detection.hsv_detector import HSVAyarlari, BeyazAlgilayici, RenkDogrulayici
 
 
 class YoloManager:
-    """YOLOv11 model yöneticisi — tek bir 'best.pt' yükler ve yüksek performanslı inference yapar."""
+    """YOLOv11 model yoneticisi: weights/best.pt yukler ve inference yapar."""
 
     def __init__(self, model_klasoru="weights", guven_esik=0.45):
         self.guven_esik = guven_esik
         self.model = None
-        self.names = {}
-        self.model_yolu = Path(os.path.dirname(__file__)).parent / model_klasoru / "best.pt"
+        self.names = {
+            0: "F16",
+            1: "DRONE",
+            2: "UH60 BLACKHAWK",
+            3: "FUZE",
+        }
+        self.model_yolu = Path(__file__).resolve().parent.parent / model_klasoru / "best.pt"
         self._yukle()
 
     def _yukle(self):
-        if not YOLO_MEVCUT: return
-        import torch
-        # RTX 5080 için device=0 (CUDA:0) zorla, yoksa CPU
-        cihaz = "cuda:0" if torch.cuda.is_available() else "cpu"
+        if not YOLO_MEVCUT:
+            print("[YOLO] ultralytics mevcut degil - yukleme atlandi", flush=True)
+            return
+        if not self.model_yolu.exists():
+            print(f"[HATA] Model bulunamadi: {self.model_yolu}", flush=True)
+            return
+
         try:
-            if self.model_yolu.exists():
-                self.model = YOLO(str(self.model_yolu))
-                self.model.to(cihaz)
+            import torch
+            cihaz = "cuda:0" if torch.cuda.is_available() else "cpu"
+        except Exception:
+            cihaz = "cpu"
+            print("[YOLO] torch CUDA baslatilamadi - CPU modunda calisiliyor", flush=True)
+
+        try:
+            self.model = YOLO(str(self.model_yolu))
+            self.model.to(cihaz)
+            try:
                 self.model.fuse()
-                
-                # PROFESYONEL ETİKETLEME (DÜZELTİLMİŞ SIRALAMA): 
-                # Model tahminlerindeki kaymayı gidermek için yeni sözlük yapısı
-                self.names = {
-                    0: 'F16',
-                    1: 'DRONE',
-                    2: 'UH60 BLACKHAWK',
-                    3: 'FÜZE'
-                }
+            except Exception:
+                pass
+            try:
                 self.model.names.update(self.names)
-                
-                print(f"[YOLOv11] Aktif: {self.model_yolu.name} | Cihaz: {cihaz}")
-            else:
-                print(f"[HATA] Model bulunamadı: {self.model_yolu}")
+            except Exception:
+                pass
+            print(f"[YOLOv11] Aktif: {self.model_yolu.name} | Cihaz: {cihaz}", flush=True)
         except (RuntimeError, OSError, ValueError) as e:
-            print(f"[HATA] YOLOv11 yükleme hatası: {e}")
+            print(f"[HATA] YOLOv11 yukleme hatasi: {e}", flush=True)
+            traceback.print_exc()
+            self.model = None
 
     @property
-    def hazir(self): return self.model is not None
+    def hazir(self):
+        return self.model is not None
 
     def algila(self, kare: np.ndarray) -> List[Tuple]:
-        if not self.hazir: return []
-        
+        if not self.hazir:
+            return []
+
         tespitler = []
         try:
-            # stream=True ile generator üzerinden sonuçları al (yüksek FPS için)
+            cihaz = getattr(getattr(self.model, "device", None), "type", "cpu")
             results = self.model.predict(
-                kare, conf=self.guven_esik, verbose=False, 
-                half=(self.model.device.type != "cpu"), imgsz=640, stream=True)
-            
+                kare,
+                conf=self.guven_esik,
+                verbose=False,
+                half=(cihaz != "cpu"),
+                imgsz=640,
+                stream=True,
+            )
             for r in results:
-                if r.boxes:
-                    for b in r.boxes:
-                        x1, y1, x2, y2 = b.xyxy[0].cpu().numpy().astype(int)
-                        cls_id = int(b.cls[0])
-                        sinif = self.names.get(cls_id, "obj")
-                        conf = float(b.conf[0])
-                        
-                        # (x, y, w, h, conf, sinif, model_ad)
-                        tespitler.append((x1, y1, x2-x1, y2-y1, conf, sinif, "YOLOv11"))
+                if not r.boxes:
+                    continue
+                for b in r.boxes:
+                    x1, y1, x2, y2 = b.xyxy[0].cpu().numpy().astype(int)
+                    cls_id = int(b.cls[0])
+                    sinif = self.names.get(cls_id, getattr(self.model, "names", {}).get(cls_id, "obj"))
+                    tespitler.append((
+                        x1, y1, x2 - x1, y2 - y1,
+                        float(b.conf[0]), sinif, "YOLOv11",
+                    ))
         except Exception as e:
-            print(f"[HATA] Inference hatası: {e}")
-            
+            print(f"[HATA] Inference hatasi: {e}", flush=True)
         return tespitler
 
 
 class HibritAlgilayici:
-    """YOLOv11 gövde tespiti + HSV beyaz hedef araması hiyerarşik yapısı."""
+    """
+    YOLO govde tespiti + HSV beyaz nokta kilidi.
+    Hassas modda servo beyaz balon/nokta merkezine gider; govde modu sadece fallback'tir.
+    """
 
     def __init__(self, hsv_ayar: HSVAyarlari,
                  yolo: Optional[YoloManager] = None,
@@ -93,66 +113,195 @@ class HibritAlgilayici:
         self.hsv_algilayici = BeyazAlgilayici(hsv_ayar)
         self.yolo = yolo
         self.renk = renk
-        self.hsv_sadece_mod = False  # True → sadece HSV beyaz, YOLO atla
+        self.hsv_sadece_mod = False
+        self._son_balon_merkez: Optional[Tuple[float, float]] = None
 
     @property
-    def debug_aktif(self): return self.hsv_algilayici.debug_aktif
+    def debug_aktif(self):
+        return self.hsv_algilayici.debug_aktif
+
     @debug_aktif.setter
-    def debug_aktif(self, v): self.hsv_algilayici.debug_aktif = v
+    def debug_aktif(self, v):
+        self.hsv_algilayici.debug_aktif = v
+
     @property
-    def son_maske(self): return self.hsv_algilayici.son_maske
+    def son_maske(self):
+        return self.hsv_algilayici.son_maske
+
     @property
-    def son_edges(self): return self.hsv_algilayici.son_edges
+    def son_edges(self):
+        return self.hsv_algilayici.son_edges
+
     @property
-    def son_konturlar(self): return self.hsv_algilayici.son_konturlar
+    def son_konturlar(self):
+        return self.hsv_algilayici.son_konturlar
+
+    def _balon_adayi_sec(self, balon_sonuclar: List[Tuple],
+                         x1_exp: int, y1_exp: int,
+                         roi_w: int, roi_h: int,
+                         yolo_box: Tuple[int, int, int, int]):
+        if not balon_sonuclar:
+            return None
+
+        bx, by, bw, bh = yolo_box
+        yolo_area = max(float(bw * bh), 1.0)
+        yolo_cx = bx + bw / 2.0
+        yolo_cy = by + bh / 2.0
+        gate_x1 = bx - bw * 0.15
+        gate_x2 = bx + bw * 1.15
+        gate_y1 = by - bh * 0.45
+        gate_y2 = by + bh * 0.95
+        edge_pad = max(3, int(min(roi_w, roi_h) * 0.01))
+
+        en_iyi = None
+        for aday in balon_sonuclar:
+            bbx, bby, bbw, bbh, alan, _ = aday[:6]
+            if bbw <= 0 or bbh <= 0:
+                continue
+            if (bbx <= edge_pad or bby <= edge_pad or
+                    bbx + bbw >= roi_w - edge_pad or
+                    bby + bbh >= roi_h - edge_pad):
+                continue
+
+            hsv_cx = x1_exp + bbx + bbw / 2.0
+            hsv_cy = y1_exp + bby + bbh / 2.0
+            if not (gate_x1 <= hsv_cx <= gate_x2 and gate_y1 <= hsv_cy <= gate_y2):
+                continue
+
+            area_ratio = float(alan) / yolo_area
+            side_ratio = max(bbw / max(float(bw), 1.0),
+                             bbh / max(float(bh), 1.0))
+            if area_ratio > 0.18 or side_ratio > 0.55:
+                continue
+
+            doluluk = float(aday[7]) if len(aday) > 7 else float(alan) / max(bbw * bbh, 1)
+            dairesellik = float(aday[6]) if len(aday) > 6 else 0.0
+            oran = float(bbw) / max(float(bbh), 1.0)
+            aspect_score = min(oran, 1.0 / max(oran, 1e-6))
+            fill_score = min(1.0, doluluk / 0.78)
+            circ_score = min(1.0, dairesellik / 0.86) if dairesellik > 0 else 0.55
+            size_score = max(0.0, 1.0 - abs(math.log(max(area_ratio, 1e-5) / 0.025)) / 3.0)
+            merkez_norm = math.hypot((hsv_cx - yolo_cx) / max(float(bw), 1.0),
+                                     (hsv_cy - yolo_cy) / max(float(bh), 1.0))
+            center_score = max(0.0, 1.0 - merkez_norm / 0.95)
+            inside_yolo = 1.0 if (bx <= hsv_cx <= bx + bw and by <= hsv_cy <= by + bh) else 0.65
+
+            track_score = 0.0
+            if self._son_balon_merkez is not None:
+                sx, sy = self._son_balon_merkez
+                track_gate = max(60.0, min(180.0, max(bw, bh) * 0.45))
+                track_score = max(0.0, 1.0 - math.hypot(hsv_cx - sx, hsv_cy - sy) / track_gate)
+
+            score = (
+                0.28 * circ_score +
+                0.22 * fill_score +
+                0.18 * aspect_score +
+                0.14 * size_score +
+                0.10 * center_score +
+                0.05 * inside_yolo +
+                0.03 * track_score
+            )
+            if en_iyi is None or score > en_iyi["score"]:
+                en_iyi = {
+                    "x": int(round(hsv_cx)),
+                    "y": int(round(hsv_cy)),
+                    "w": int(bbw),
+                    "h": int(bbh),
+                    "box_x": int(x1_exp + bbx),
+                    "box_y": int(y1_exp + bby),
+                    "alan": float(alan),
+                    "score": float(score),
+                }
+
+        if en_iyi is None or en_iyi["score"] < 0.55:
+            return None
+        return en_iyi
 
     def algila(self, kare: np.ndarray, uzak_nesneler=False) -> List[Tuple]:
-        # HSV-sadece mod: YOLO atla, tüm karede beyaz HSV ara
         if self.hsv_sadece_mod:
             return self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
 
+        yolo_aktif = self.yolo is not None and self.yolo.hazir
+        if not yolo_aktif:
+            return []
+
+        yolo_sonuclar = self.yolo.algila(kare)
+        if not yolo_sonuclar:
+            self._son_balon_merkez = None
+            return []
+
+        fh, fw = kare.shape[:2]
         final = []
-        yolo_sonuclar = self.yolo.algila(kare) if (self.yolo and self.yolo.hazir) else []
-        print(f"[YOLO] {len(yolo_sonuclar)} nesne algılandı")
+        balon_kilit_bulundu = False
 
-        for idx, (bx, by, bw, bh, conf, sinif, model_ad) in enumerate(yolo_sonuclar):
-            y1 = max(0, by); y2 = min(kare.shape[0], by+bh)
-            x1 = max(0, bx); x2 = min(kare.shape[1], bx+bw)
-            if y2-y1 < 5 or x2-x1 < 5: continue
-            roi = kare[y1:y2, x1:x2]
+        for bx, by, bw, bh, conf, sinif, model_ad in yolo_sonuclar:
+            x1 = max(0, bx)
+            x2 = min(fw, bx + bw)
+            y1 = max(0, by)
+            y2 = min(fh, by + bh)
+            if y2 - y1 < 5 or x2 - x1 < 5:
+                continue
 
-            # ── Adım 1: Blob tespiti — hassas hedef merkezi ──
-            # YOLO kutusunun içinde beyaz şekil bul.
-            # Başarılıysa servo o noktaya kilitlenir (HASSAS mod).
-            beyaz_sonuclar = self.hsv_algilayici.algila(roi, uzak_nesneler=True)
-            print(f"  [{idx}] ROI:{roi.shape} → HSV bulduğu: {len(beyaz_sonuclar)} beyaz")
-            
-            hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh = 0, 0, 0, 0
-            if beyaz_sonuclar:
-                beyaz = max(beyaz_sonuclar, key=lambda b: b[4])
-                bbx, bby, bbw, bbh, _, _ = beyaz
-                hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh = bbx, bby, bbw, bbh
-                target_x = bx + bbx + bbw // 2
-                target_y = by + bby + bbh // 2
-                kilit_tipi = "HASSAS (BEYAZ)"
+            pad_ust = bh // 2
+            pad_yan = bw // 8
+            x1_exp = max(0, x1 - pad_yan)
+            x2_exp = min(fw, x2 + pad_yan)
+            y1_exp = max(0, y1 - pad_ust)
+            roi = kare[y1_exp:y2, x1_exp:x2_exp]
+
+            balon_sonuclar = self.hsv_algilayici.beyaz_algila(roi)
+            balon_adayi = self._balon_adayi_sec(
+                balon_sonuclar, x1_exp, y1_exp, roi.shape[1], roi.shape[0],
+                (bx, by, bw, bh))
+
+            if balon_adayi:
+                target_x = balon_adayi["x"]
+                target_y = balon_adayi["y"]
+                out_w = max(int(balon_adayi["w"] * 1.7), 18)
+                out_h = max(int(balon_adayi["h"] * 1.7), 18)
+                out_area = max(float(balon_adayi["alan"]), 1.0)
+                renk = "beyaz"
+                kaynak = "HSV+BALON-BEYAZ"
+                kilit_tipi = "HASSAS (BALON)"
+                kilit_kalitesi = balon_adayi["score"]
+                hsv_box = (
+                    balon_adayi["box_x"], balon_adayi["box_y"],
+                    balon_adayi["w"], balon_adayi["h"],
+                )
+                self._son_balon_merkez = (float(target_x), float(target_y))
+                balon_kilit_bulundu = True
             else:
                 target_x = bx + bw // 2
                 target_y = by + bh // 2
+                out_w = bw
+                out_h = bh
+                out_area = float(bw * bh)
+                renk_dur = self.renk.siniflandir(kare, bx, by, bw, bh) if self.renk else "bilinmiyor"
+                renk = renk_dur if renk_dur in ("mavi", "yesil") else "kirmizi"
+                kaynak = f"{model_ad}+GOVDE"
                 kilit_tipi = "GOVDE"
+                kilit_kalitesi = 0.0
+                hsv_box = (0, 0, 0, 0)
 
-            # ── Adım 2: Düşman/dost kararı (renk sınıflandırma) ──
-            if beyaz_sonuclar:
-                renk_dur = "beyaz"
-            elif self.renk and self.renk.beyaz_var_mi(roi):
-                renk_dur = "beyaz"
-            elif self.renk:
-                # Beyaz yok — mavi/yeşil dost işareti mi?
-                renk_dur = self.renk.siniflandir(kare, bx, by, bw, bh)
-            else:
-                renk_dur = "bilinmiyor"
+            final.append((
+                target_x - out_w // 2, target_y - out_h // 2, out_w, out_h,
+                out_area,
+                sinif,
+                conf,
+                renk,
+                kaynak,
+                kilit_tipi,
+                kilit_kalitesi,
+                x1,
+                y1,
+                x2,
+                y2,
+                hsv_box[0],
+                hsv_box[1],
+                hsv_box[2],
+                hsv_box[3],
+            ))
 
-            final.append((target_x - bw//2, target_y - bh//2, bw, bh,
-                          float(bw*bh), sinif, conf, renk_dur,
-                          f"{model_ad}+{kilit_tipi}", kilit_tipi, x1, y1, x2, y2,
-                          hsv_bbx, hsv_bby, hsv_bbw, hsv_bbh, x1, y1))
+        if not balon_kilit_bulundu:
+            self._son_balon_merkez = None
         return final

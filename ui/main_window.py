@@ -23,7 +23,7 @@ from core.constants import (
     SERVO_PAN_MAX_DELTA, SERVO_TILT_MAX_DELTA,
     PID_KP, PID_KI, PID_KD,
     ATES_OLU_BOLGE, ATES_BEKLEME_SURESI,
-    SERVO_PIX_DEADZONE,
+    SERVO_PIX_DEADZONE, ATES_GUVEN_ESIK,
 )
 from core.models import Hedef
 from detection.hsv_detector import HSVAyarlari, RenkDogrulayici
@@ -114,6 +114,9 @@ class AnaEkran(QMainWindow):
         self._zamanlayici = QTimer(self)
         self._zamanlayici.timeout.connect(self._guncelle)
         self._zamanlayici.start(16)
+
+        # YOLO yükleme asenkron bitiyor olabilir; 2s sonra durum labelını yenile
+        QTimer.singleShot(2000, self._yolo_durum_guncelle)
 
     # ══════════════════ KAMERA ══════════════════
 
@@ -365,6 +368,19 @@ class AnaEkran(QMainWindow):
         self.yolo_guven_lbl.setText(f"{v}%")
         if self.yolo_algilayici: self.yolo_algilayici.guven_esik = v/100.0
 
+    def _yolo_durum_guncelle(self):
+        """YOLO yükleme tamamlandıktan sonra UI labelını gerçek duruma göre güncelle."""
+        if not hasattr(self, "yolo_durum_lbl"):
+            return
+        if self.yolo_algilayici.hazir:
+            self.yolo_durum_lbl.setText(f"YOLOv11: {self.yolo_algilayici.model_yolu.name} AKTIF")
+            self.yolo_durum_lbl.setStyleSheet("color:#00FF66;font-weight:bold;")
+        else:
+            self.yolo_durum_lbl.setText("YOLOv11 MODELI (best.pt) BULUNAMADI!")
+            self.yolo_durum_lbl.setStyleSheet(
+                "color:#FF0000;font-weight:bold;border:1px solid #FF0000;"
+                "padding:4px;border-radius:3px;background:rgba(255,0,0,0.1);")
+
     def _hsv_sadece_degisti(self, v):
         self.algilayici.hsv_sadece_mod = (v == Qt.CheckState.Checked.value)
 
@@ -575,7 +591,10 @@ class AnaEkran(QMainWindow):
             if merkezde:
                 if self._merkez_giris_zamani is None:
                     self._merkez_giris_zamani = simdi
-                if simdi - self._merkez_giris_zamani >= adap_bekle:
+                # Güven skoru kontrolü: YOLO tespitinde eşiğin altındaysa ates engellenir
+                guven_yeterli = (oncelikli_hedef.guven == 0.0 or
+                                 oncelikli_hedef.guven >= ATES_GUVEN_ESIK)
+                if simdi - self._merkez_giris_zamani >= adap_bekle and guven_yeterli:
                     self._ates_hazir = True
                 else:
                     self._ates_hazir = False

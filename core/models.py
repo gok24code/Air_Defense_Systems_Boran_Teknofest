@@ -46,6 +46,7 @@ class Hedef:
     tahmin_yuk: float = 0.0
     oncelik_puani: float = 0.0
     kilit_tipi: str = ""
+    kilit_kalitesi: float = 0.0
     onleme_x: float = 0.0
     onleme_y: float = 0.0
     onleme_aci: float = 0.0
