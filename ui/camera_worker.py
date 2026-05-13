@@ -57,6 +57,22 @@ class KameraWorker(QThread):
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT,  720)
         cap.set(cv2.CAP_PROP_BUFFERSIZE,      1)
         cap.set(cv2.CAP_PROP_FPS,            60)
+        try:
+            backend = cap.getBackendName()
+        except Exception:
+            backend = "bilinmiyor"
+        print(
+            "[KAMERA] "
+            f"idx={self.idx} backend={backend} "
+            f"cozunurluk={cap.get(cv2.CAP_PROP_FRAME_WIDTH):.0f}x"
+            f"{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):.0f} "
+            f"fps={cap.get(cv2.CAP_PROP_FPS):.0f} "
+            f"exposure={cap.get(cv2.CAP_PROP_EXPOSURE):.2f} "
+            f"brightness={cap.get(cv2.CAP_PROP_BRIGHTNESS):.2f} "
+            f"contrast={cap.get(cv2.CAP_PROP_CONTRAST):.2f} "
+            f"saturation={cap.get(cv2.CAP_PROP_SATURATION):.2f}",
+            flush=True,
+        )
 
         while self.running:
             ok, kare = cap.read()

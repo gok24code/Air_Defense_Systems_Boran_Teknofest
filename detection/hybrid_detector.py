@@ -163,15 +163,17 @@ class HibritAlgilayici:
                     bby + bbh >= roi_h - edge_pad):
                 continue
 
-            hsv_cx = x1_exp + bbx + bbw / 2.0
-            hsv_cy = y1_exp + bby + bbh / 2.0
+            yerel_cx = float(aday[8]) if len(aday) > 8 else bbx + bbw / 2.0
+            yerel_cy = float(aday[9]) if len(aday) > 9 else bby + bbh / 2.0
+            hsv_cx = x1_exp + yerel_cx
+            hsv_cy = y1_exp + yerel_cy
             if not (gate_x1 <= hsv_cx <= gate_x2 and gate_y1 <= hsv_cy <= gate_y2):
                 continue
 
             area_ratio = float(alan) / yolo_area
             side_ratio = max(bbw / max(float(bw), 1.0),
                              bbh / max(float(bh), 1.0))
-            if area_ratio > 0.18 or side_ratio > 0.55:
+            if area_ratio > 0.28 or side_ratio > 0.70:
                 continue
 
             doluluk = float(aday[7]) if len(aday) > 7 else float(alan) / max(bbw * bbh, 1)
@@ -180,7 +182,7 @@ class HibritAlgilayici:
             aspect_score = min(oran, 1.0 / max(oran, 1e-6))
             fill_score = min(1.0, doluluk / 0.78)
             circ_score = min(1.0, dairesellik / 0.86) if dairesellik > 0 else 0.55
-            size_score = max(0.0, 1.0 - abs(math.log(max(area_ratio, 1e-5) / 0.025)) / 3.0)
+            size_score = max(0.0, 1.0 - abs(math.log(max(area_ratio, 1e-5) / 0.045)) / 3.0)
             merkez_norm = math.hypot((hsv_cx - yolo_cx) / max(float(bw), 1.0),
                                      (hsv_cy - yolo_cy) / max(float(bh), 1.0))
             center_score = max(0.0, 1.0 - merkez_norm / 0.95)
@@ -193,13 +195,13 @@ class HibritAlgilayici:
                 track_score = max(0.0, 1.0 - math.hypot(hsv_cx - sx, hsv_cy - sy) / track_gate)
 
             score = (
-                0.28 * circ_score +
+                0.22 * circ_score +
                 0.22 * fill_score +
-                0.18 * aspect_score +
-                0.14 * size_score +
+                0.16 * aspect_score +
+                0.16 * size_score +
                 0.10 * center_score +
                 0.05 * inside_yolo +
-                0.03 * track_score
+                0.09 * track_score
             )
             if en_iyi is None or score > en_iyi["score"]:
                 en_iyi = {

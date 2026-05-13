@@ -15,6 +15,10 @@ class HSVAyarlari:
         # Beyaz hedef: dusuk doygunluk, yuksek parlaklik.
         self.beyaz_h_min, self.beyaz_s_min, self.beyaz_v_min = 0, 0, 200
         self.beyaz_h_max, self.beyaz_s_max, self.beyaz_v_max = 180, 60, 255
+        self.beyaz_adaptif_aktif = True
+        self.beyaz_s_adaptif_max = 110
+        self.beyaz_v_adaptif_min = 155
+        self.beyaz_v_yuzdelik = 86
 
         # Dost renkleri.
         self.mavi_h_min, self.mavi_s_min, self.mavi_v_min = 100, 150, 80
@@ -120,10 +124,32 @@ class BeyazAlgilayici:
             secilen.append(en_iyi)
         return secilen
 
-    def _beyaz_maske(self, kare: np.ndarray):
+    def _beyaz_maske(self, kare: np.ndarray, adaptif: bool = False):
         bulanik = cv2.GaussianBlur(kare, (5, 5), 0)
         hsv = cv2.cvtColor(bulanik, cv2.COLOR_BGR2HSV)
-        return cv2.inRange(hsv, self.ayarlar.beyaz_alt(), self.ayarlar.beyaz_ust())
+        maske = cv2.inRange(hsv, self.ayarlar.beyaz_alt(), self.ayarlar.beyaz_ust())
+
+        if not adaptif or not self.ayarlar.beyaz_adaptif_aktif:
+            return maske
+
+        _, s, v = cv2.split(hsv)
+        v_thr = int(np.percentile(v, self.ayarlar.beyaz_v_yuzdelik))
+        v_thr = max(self.ayarlar.beyaz_v_adaptif_min, min(245, v_thr))
+        s_thr = int(np.percentile(s, 55)) + 20
+        s_thr = max(self.ayarlar.beyaz_s_max, min(self.ayarlar.beyaz_s_adaptif_max, s_thr))
+
+        adaptif_maske = ((v >= v_thr) & (s <= s_thr)).astype(np.uint8) * 255
+
+        lab = cv2.cvtColor(bulanik, cv2.COLOR_BGR2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        l_thr = max(160, min(245, int(np.percentile(l_ch, 88))))
+        neutral = (
+            (np.abs(a_ch.astype(np.int16) - 128) <= 24) &
+            (np.abs(b_ch.astype(np.int16) - 128) <= 34)
+        )
+        lab_maske = ((l_ch >= l_thr) & neutral).astype(np.uint8) * 255
+
+        return cv2.bitwise_or(maske, cv2.bitwise_or(adaptif_maske, lab_maske))
 
     def algila(self, kare: np.ndarray, uzak_nesneler=False):
         kb = self.ayarlar.cekirdek_boyut
@@ -181,10 +207,14 @@ class BeyazAlgilayici:
         kb = self.ayarlar.cekirdek_boyut
         if kb % 2 == 0:
             kb += 1
-        cekirdek = np.ones((kb, kb), np.uint8)
-        maske = self._beyaz_maske(kare)
-        maske = cv2.morphologyEx(maske, cv2.MORPH_OPEN, cekirdek, iterations=2)
-        maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, cekirdek, iterations=3)
+        cekirdek = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kb, kb))
+        kapatma_boyut = max(kb + 2, 7)
+        if kapatma_boyut % 2 == 0:
+            kapatma_boyut += 1
+        kapatma = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kapatma_boyut, kapatma_boyut))
+        maske = self._beyaz_maske(kare, adaptif=not tam_kare)
+        maske = cv2.morphologyEx(maske, cv2.MORPH_OPEN, cekirdek, iterations=1)
+        maske = cv2.morphologyEx(maske, cv2.MORPH_CLOSE, kapatma, iterations=3)
 
         self.son_maske = maske
         konturlar, _ = cv2.findContours(maske, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -201,10 +231,10 @@ class BeyazAlgilayici:
             min_doluluk = 0.25
         else:
             min_alan = self.ayarlar.min_alan_uzak
-            min_daires = max(self.ayarlar.min_dairesellik, 0.52)
-            max_oran = 2.2
-            min_oran = 0.45
-            min_doluluk = 0.42
+            min_daires = max(self.ayarlar.min_dairesellik, 0.45)
+            max_oran = 2.8
+            min_oran = 0.35
+            min_doluluk = 0.30
 
         tespitler = []
         for k in konturlar:
@@ -224,7 +254,17 @@ class BeyazAlgilayici:
                 dairesellik = 4 * math.pi * alan / (peri * peri)
                 if dairesellik < min_daires:
                     continue
-            tespitler.append((bx, by, bw, bh, alan, "BALON-BEYAZ", dairesellik, doluluk))
+            moment = cv2.moments(k)
+            if moment["m00"] > 1e-6:
+                merkez_x = moment["m10"] / moment["m00"]
+                merkez_y = moment["m01"] / moment["m00"]
+            else:
+                merkez_x = bx + bw / 2.0
+                merkez_y = by + bh / 2.0
+            tespitler.append((
+                bx, by, bw, bh, alan, "BALON-BEYAZ",
+                dairesellik, doluluk, merkez_x, merkez_y,
+            ))
         return self._nms(tespitler, self.ayarlar.nms_esik)
 
 
