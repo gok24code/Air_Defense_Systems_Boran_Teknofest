@@ -306,20 +306,16 @@ class AnaEkran(QMainWindow):
         self.btn_hsv = QPushButton("🎨 HSV AYARLARI AÇ/KAPAT"); self.btn_hsv.setObjectName("kontrolBtn")
         self.btn_hsv.pressed.connect(self._hsv_toggle); sag.addWidget(self.btn_hsv)
 
-        # ── Seri Port Kontrolü (YENİ ArduinoSeriManager ile) ──
-        gb_serial = QGroupBox("◆ SERİ PORT KONTROL (X & Y)")
+        # ── Seri Port Kontrolü (Tek Arduino — X & Y birleşik) ──
+        gb_serial = QGroupBox("◆ SERİ PORT KONTROL (Arduino X+Y)")
         gb_serial.setObjectName("bolumBaslik")
         vb = QVBoxLayout(gb_serial)
 
         portlar = self.seri.mevcut_portlar()
 
-        xlay = QHBoxLayout(); xlay.addWidget(QLabel("X-Port (Pan):"))
-        self.serial_combo_x = QComboBox(); self.serial_combo_x.addItems(portlar)
-        xlay.addWidget(self.serial_combo_x); vb.addLayout(xlay)
-
-        ylay = QHBoxLayout(); ylay.addWidget(QLabel("Y-Port (Tilt):"))
-        self.serial_combo_y = QComboBox(); self.serial_combo_y.addItems(portlar)
-        ylay.addWidget(self.serial_combo_y); vb.addLayout(ylay)
+        plav = QHBoxLayout(); plav.addWidget(QLabel("Port:"))
+        self.serial_combo = QComboBox(); self.serial_combo.addItems(portlar)
+        plav.addWidget(self.serial_combo); vb.addLayout(plav)
 
         blay = QHBoxLayout(); blay.addWidget(QLabel("Baud Rate:"))
         self.baud_spin = QSpinBox(); self.baud_spin.setRange(9600, 115200)
@@ -331,6 +327,10 @@ class AnaEkran(QMainWindow):
         self.btn_kes = QPushButton("🚫 KES"); self.btn_kes.setObjectName("kontrolBtn")
         self.btn_kes.pressed.connect(self._seri_kes); self.btn_kes.setEnabled(False)
         btnlay.addWidget(self.btn_kes); vb.addLayout(btnlay)
+
+        self.btn_home = QPushButton("🏠 HOME"); self.btn_home.setObjectName("kontrolBtn")
+        self.btn_home.pressed.connect(self.seri.home_komutu_gonder)
+        vb.addWidget(self.btn_home)
         sag.addWidget(gb_serial)
 
         sag.addStretch()
@@ -429,18 +429,17 @@ class AnaEkran(QMainWindow):
             self.btn_baslat.setText("▶ YARIŞMA BAŞLAT")
 
     def _seri_baglan(self):
-        px = self.serial_combo_x.currentText()
-        py = self.serial_combo_y.currentText()
+        p = self.serial_combo.currentText()
         baud = self.baud_spin.value()
-        if self.seri.baglan(px, py, baud):
+        if self.seri.baglan(p, baud):
             self.btn_baglan.setEnabled(False); self.btn_kes.setEnabled(True)
-            self.serial_combo_x.setEnabled(False); self.serial_combo_y.setEnabled(False)
+            self.serial_combo.setEnabled(False)
             self.baud_spin.setEnabled(False)
 
     def _seri_kes(self):
         self.seri.baglantiyi_kes()
         self.btn_baglan.setEnabled(True); self.btn_kes.setEnabled(False)
-        self.serial_combo_x.setEnabled(True); self.serial_combo_y.setEnabled(True)
+        self.serial_combo.setEnabled(True)
         self.baud_spin.setEnabled(True)
 
     def keyPressEvent(self, event):

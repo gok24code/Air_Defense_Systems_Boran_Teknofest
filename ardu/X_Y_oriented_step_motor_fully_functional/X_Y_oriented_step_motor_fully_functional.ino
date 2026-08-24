@@ -36,6 +36,8 @@ const float STEPS_PER_DEGREE = 4096.0 / 360.0;
 long degToSteps(float deg) {
   return round(deg * STEPS_PER_DEGREE);
 }
+
+
 // Timeout korumalı ve GERÇEKTEN DÖNEN Homing Fonksiyonu
 void autoHome(float targetAngleX = 90.0, float targetAngleY = 90.0) {
   Serial.println("[HOME] Baslatiliyor: Switch aranıyor...");
@@ -125,13 +127,24 @@ void setup() {
   Serial.begin(115200);
 
   pinMode(LASER, OUTPUT);
-  digitalWrite(LASER, HIGH);
+  digitalWrite(LASER, LOW);
 
   pinMode(LIMIT_PIN_X, INPUT_PULLUP);
   pinMode(LIMIT_PIN_Y, INPUT_PULLUP);
 
   // Başlangıç açısı olarak X=90, Y=45 hedefle
-  autoHome(90.0, 45.0);
+  //autoHome(90.0, 90.0);
+
+//Limit Switch Eklendiğinde Silinecek -- olduğu posizyonu sıfır kabul ediyor
+  stepperX.setCurrentPosition(0);
+  stepperX.moveTo(0);
+  stepperY.setCurrentPosition(0);
+  stepperY.moveTo(0);
+  // Normal çalışma için tepe hızları geri yükle
+  stepperX.setMaxSpeed(1200.0);
+  stepperX.setAcceleration(4000.0);
+  stepperY.setMaxSpeed(1200.0);
+  stepperY.setAcceleration(4000.0);
 
   Serial.println("--- 2-Eksen Kontrolcu Devrede ---");
 }
@@ -140,6 +153,12 @@ void loop() {
   if (Serial.available() > 0) {
     String input = Serial.readStringUntil('\n');
     input.trim();
+
+    if (input.equalsIgnoreCase("F1")) {
+      digitalWrite(LASER, HIGH);
+      return;
+    }
+    digitalWrite(LASER, LOW);
 
     if (input.equalsIgnoreCase("HOME")) {
       autoHome(90.0, 45.0);
