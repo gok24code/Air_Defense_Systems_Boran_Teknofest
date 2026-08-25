@@ -33,6 +33,9 @@ AccelStepper stepperY(AccelStepper::HALF4WIRE, Y_IN1, Y_IN3, Y_IN2, Y_IN4);
 // HALF4WIRE modunda 28BYJ-48 tam tur = 4096 adım
 const float STEPS_PER_DEGREE = 4096.0 / 360.0;
 
+const float MAX_SPEED_NORMAL = 4000.0;
+const float ACCEL_NORMAL     = 2000.0;
+
 long degToSteps(float deg) {
   return round(deg * STEPS_PER_DEGREE);
 }
@@ -98,10 +101,10 @@ void autoHome(float targetAngleX = 90.0, float targetAngleY = 90.0) {
   }
 
   // Normal çalışma için tepe hızları geri yükle
-  stepperX.setMaxSpeed(1200.0);
-  stepperX.setAcceleration(4000.0);
-  stepperY.setMaxSpeed(1200.0);
-  stepperY.setAcceleration(4000.0);
+  stepperX.setMaxSpeed(MAX_SPEED_NORMAL);
+  stepperX.setAcceleration(ACCEL_NORMAL);
+  stepperY.setMaxSpeed(MAX_SPEED_NORMAL);
+  stepperY.setAcceleration(ACCEL_NORMAL);
 
   // Belirlenen merkez açıya git (Örn: 90, 90)
   targetAngleX = constrain(targetAngleX, MIN_ANGLE_X, MAX_ANGLE_X);
@@ -125,6 +128,9 @@ void autoHome(float targetAngleX = 90.0, float targetAngleY = 90.0) {
 
 void setup() {
   Serial.begin(115200);
+  // Varsayılan 1000ms yerine kısa timeout: bozuk/yarım paket gelirse
+  // readStringUntil() motor döngüsünü uzun süre kilitlemesin.
+  Serial.setTimeout(50);
 
   pinMode(LASER, OUTPUT);
   digitalWrite(LASER, LOW);
@@ -141,10 +147,10 @@ void setup() {
   stepperY.setCurrentPosition(0);
   stepperY.moveTo(0);
   // Normal çalışma için tepe hızları geri yükle
-  stepperX.setMaxSpeed(1200.0);
-  stepperX.setAcceleration(4000.0);
-  stepperY.setMaxSpeed(1200.0);
-  stepperY.setAcceleration(4000.0);
+  stepperX.setMaxSpeed(MAX_SPEED_NORMAL);
+  stepperX.setAcceleration(ACCEL_NORMAL);
+  stepperY.setMaxSpeed(MAX_SPEED_NORMAL);
+  stepperY.setAcceleration(ACCEL_NORMAL);
 
   Serial.println("--- 2-Eksen Kontrolcu Devrede ---");
 }

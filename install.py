@@ -48,8 +48,15 @@ def kur():
     print("\n== 2/3: PyTorch ==")
     if nvidia_gpu_var_mi():
         print("[KURULUM] NVIDIA GPU bulundu -> CUDA'li torch/torchvision kuruluyor (cu126)")
-        calistir([py, "-m", "pip", "install", "torch", "torchvision",
-                   "--index-url", TORCH_CUDA_INDEX])
+        # --force-reinstall SART: pip, onceden kurulu CPU-only torchvision'i
+        # (ornegin "0.28.0") surum numarasi acisindan cu126 build'iyle
+        # (ornegin "0.28.0+cu126") "zaten karsilaniyor" sanip atlayabiliyor.
+        # Sonuc: torch CUDA'li, torchvision CPU-only kalir -> torchvision'in
+        # CUDA'da derlenmemis olan NMS (non-max suppression) operatoru YOLO
+        # cikariminda sessizce patlar ve HER ZAMAN 0 tespit doner (try/except
+        # ile yutulur, konsola hata basar ama arayuzde hicbir sey gorunmez).
+        calistir([py, "-m", "pip", "install", "--force-reinstall",
+                   "torch", "torchvision", "--index-url", TORCH_CUDA_INDEX])
     else:
         print("[KURULUM] NVIDIA GPU bulunamadi -> CPU-only torch/torchvision kuruluyor")
         calistir([py, "-m", "pip", "install", "torch", "torchvision"])

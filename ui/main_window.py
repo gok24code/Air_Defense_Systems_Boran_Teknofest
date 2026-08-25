@@ -20,10 +20,11 @@ from PyQt6.QtWidgets import (
 from core.constants import (
     MERKEZ_AZIMUT, VARSAYILAN_GOV,
     SERVO_PAN_MIN, SERVO_PAN_MAX, SERVO_TILT_MIN, SERVO_TILT_MAX,
-    SERVO_PAN_MAX_DELTA, SERVO_TILT_MAX_DELTA,
+    SERVO_MAX_DEG_PER_SEC, KILIT_HISTEREZIS_PAYI,
     PID_KP, PID_KI, PID_KD,
     ATES_OLU_BOLGE, ATES_BEKLEME_SURESI,
     SERVO_PIX_DEADZONE, ATES_GUVEN_ESIK,
+    HIZ_ONLEME_ESIK_PXPS,
 )
 from core.models import Hedef
 from detection.hsv_detector import HSVAyarlari, RenkDogrulayici
@@ -64,7 +65,14 @@ class AnaEkran(QMainWindow):
         self.azimut      = MERKEZ_AZIMUT
         self.gov         = VARSAYILAN_GOV
         self.kamera_modu = False
-        self.aynala      = True
+        # BUG FIX: mirror (aynala) sabit-monteli hedefleme kamerasi icin
+        # varsayilan olarak KAPALI olmali. Acikken sol/sag ters gosteriyordu
+        # (kamera goruntusu VE tum piksel-tabanli hedefleme/aci hesaplari
+        # aynalanmis koordinatlar uzerinden calisiyordu — "hedef solda ama
+        # radar sagda gosteriyor" bunun sonucuydu). "Selfie" tarzi kendine-
+        # bakan kameralarda mantikli olan bu ayar, sabit/donen bir turret
+        # kamerasinda gercek dunya ile ekrani ters dusuruyor.
+        self.aynala      = False
         self._kamera_idx = 0
         self._available_cameras = self._detect_available_cameras()
         print(f"[SİSTEM] Kameralar: {self._available_cameras}")
@@ -94,13 +102,14 @@ class AnaEkran(QMainWindow):
         self._kare_sayaci = 0
 
         # ── PID ──
-        # Clamp, Arduino MAX_ADIM_DERECE ile eşleştirilmeli (SERVO_PAN/TILT_MAX_DELTA).
-        # Eğer inik clamp ≠ fiziksel delta sınırı, PID integral dış saturasyonu görmez
-        # ve birikerek hedef merkeze geldiğinde overshoot yapar (integral windup bug).
+        # Buradaki clamp SADECE integral windup'a karşı bir güvenlik sınırıdır
+        # (PID çıkışının mantıksız büyümesini önler). Motorun GERÇEKTEN
+        # yetişebileceği fiziksel hız sınırı ayrı olarak _guncelle() içinde,
+        # her karede SERVO_MAX_DEG_PER_SEC * gerçek_dt ile uygulanır — bkz. aşağıda.
         self.pid_pan  = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
-                                     clamp=(-SERVO_PAN_MAX_DELTA,  SERVO_PAN_MAX_DELTA))
+                                     clamp=(-45.0, 45.0))
         self.pid_tilt = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
-                                     clamp=(-SERVO_TILT_MAX_DELTA, SERVO_TILT_MAX_DELTA))
+                                     clamp=(-30.0, 30.0))
         self._onceki_kilitli_id: Optional[int] = None
 
         # ── Ateş Doğrulama ──
@@ -168,7 +177,14 @@ class AnaEkran(QMainWindow):
 
     def _on_yeni_kare(self, qimg: QImage, tespitler: list, w: int, h: int):
         if not self.kamera_modu: return
-        self.takip.guncelle(tespitler, self.azimut, self.gov, w, h)
+        # BUG FIX: self.azimut sabit (67.5°, hiç güncellenmiyor) — hedef.aci bu
+        # sabite göre hesaplanınca kamera gerçekte nereye dönmüş olursa olsun
+        # merkezdeki bir hedef her zaman ~67.5° gösteriliyordu. Radar'ın GÖV
+        # konisi ise gerçek servo_pan'e göre çiziliyor (bkz. self.radar.azimut
+        # aşağıda) — iki farklı referans, hedef noktası koninin dışına
+        # kayıyormuş gibi görünüyordu. Artık ikisi de aynı gerçek referansı
+        # (durum.servo_pan) kullanıyor.
+        self.takip.guncelle(tespitler, self.durum.servo_pan, self.gov, w, h)
         self.goruntu.kare_ayarla(qimg)
         panel_ac = self.hsv_dock.isVisible()
         self.algilayici.debug_aktif = panel_ac
@@ -227,7 +243,7 @@ class AnaEkran(QMainWindow):
         # Sistem Kontrol
         lb5 = QLabel("◆ SİSTEM KONTROL"); lb5.setObjectName("bolumBaslik")
         sag.addWidget(lb5)
-        self.chk_aynala = QCheckBox("Kamera Aynala"); self.chk_aynala.setChecked(True)
+        self.chk_aynala = QCheckBox("Kamera Aynala"); self.chk_aynala.setChecked(False)
         self.chk_aynala.stateChanged.connect(self._aynala_degisti)
         sag.addWidget(self.chk_aynala)
 
@@ -259,13 +275,17 @@ class AnaEkran(QMainWindow):
             yl.setStyleSheet("color:#00FF66;font-weight:bold;")
         self.yolo_durum_lbl = yl; sag.addWidget(yl)
 
-        self.chk_hsv_sadece = QCheckBox("HSV Sadece Mod (Kırmızı)")
-        self.chk_hsv_sadece.setChecked(False)
-        self.chk_hsv_sadece.stateChanged.connect(self._hsv_sadece_degisti)
-        sag.addWidget(self.chk_hsv_sadece)
+        # Algılama modlarını ayrı ayrı test edebilmek için 3'lü seçim
+        alg_yer = QHBoxLayout(); alg_yer.addWidget(QLabel("Algılama Modu:"))
+        self.algilama_modu_combo = QComboBox()
+        self.algilama_modu_combo.addItems([
+            "HİBRİT (YOLO+HSV)", "SADECE YOLO", "SADECE HSV (Kırmızı)",
+        ])
+        self.algilama_modu_combo.currentIndexChanged.connect(self._algilama_modu_degisti)
+        alg_yer.addWidget(self.algilama_modu_combo); sag.addLayout(alg_yer)
 
         # PID Ayarları
-        gb_pid = QGroupBox("◆ PID SERVO KONTROL")
+        gb_pid = QGroupBox("◆ PID KATSAYI MANUEL AYARLAMA MENÜSÜ")
         gb_pid.setStyleSheet("QGroupBox{color:#FFAA00;font-weight:bold;font-size:10px;}")
         pid_yer = QGridLayout(gb_pid); pid_yer.setSpacing(3)
         self.pid_kp_slider = QSlider(Qt.Orientation.Horizontal)
@@ -381,8 +401,8 @@ class AnaEkran(QMainWindow):
                 "color:#FF0000;font-weight:bold;border:1px solid #FF0000;"
                 "padding:4px;border-radius:3px;background:rgba(255,0,0,0.1);")
 
-    def _hsv_sadece_degisti(self, v):
-        self.algilayici.hsv_sadece_mod = (v == Qt.CheckState.Checked.value)
+    def _algilama_modu_degisti(self, idx):
+        self.algilayici.algilama_modu = ("HIBRIT", "YOLO", "HSV")[idx]
 
     def _pid_kp_degisti(self, v):
         kp = v/100.0; self.pid_kp_lbl.setText(f"{kp:.2f}")
@@ -479,13 +499,26 @@ class AnaEkran(QMainWindow):
             if h.vuruldu and h.yok_olma_sayaci > 0:
                 h.yok_olma_sayaci -= 1
 
-        # ── Hedef Seçimi ──
+        # ── Hedef Seçimi (histerezisli) ──
+        # Kilit her karede en yüksek puanlıya kaymaz: birden fazla tehdit
+        # aday olduğunda puanlar kare-kare küçük farklarla yer değiştirebilir
+        # (mesafe/güven jitter'ı). Ham max() kilidin her karede farklı bir
+        # hedefe sıçramasına — ekranda "rastgele noktalara yönelme" hissine —
+        # yol açıyordu. Artık mevcut kilit, rakip en az KILIT_HISTEREZIS_PAYI
+        # kadar daha yüksek puan almadıkça korunur.
         oncelikli_hedef = None
         uygun = [t for t in hedefler
                  if t.tehdit and not t.vuruldu
                  and abs(t.aci - self.azimut) <= self.gov/2]
         if uygun:
-            oncelikli_hedef = max(uygun, key=lambda t: t.oncelik_puani)
+            en_iyi = max(uygun, key=lambda t: t.oncelik_puani)
+            mevcut = next((t for t in uygun if t.id == self._onceki_kilitli_id), None) \
+                if self._onceki_kilitli_id is not None else None
+            if mevcut is not None and en_iyi.id != mevcut.id and \
+                    en_iyi.oncelik_puani < mevcut.oncelik_puani + KILIT_HISTEREZIS_PAYI:
+                oncelikli_hedef = mevcut
+            else:
+                oncelikli_hedef = en_iyi
 
         kilitli_id = oncelikli_hedef.id if oncelikli_hedef else None
         self.goruntu._kilitli_id = kilitli_id
@@ -504,9 +537,20 @@ class AnaEkran(QMainWindow):
 
         if oncelikli_hedef:
             if self.kamera_modu:
-                gecikme  = 0.15
-                onleme_x = oncelikli_hedef.x + oncelikli_hedef.hiz_x * gecikme
-                onleme_y = oncelikli_hedef.y + oncelikli_hedef.hiz_y * gecikme
+                # Onleme (lead) sadece gercekten hareket eden hedeflerde
+                # uygulanir. hiz_x/hiz_y ham (filtresiz) piksel konumlarindan
+                # turedigi icin sabit duran bir hedefte bile kucuk kutu
+                # titremesinden kaynaklanan "sahte hiz" gosterebilir; bu sahte
+                # hiz onleme_x/y'ye eklenirse nisangah hedef tam ortadayken bile
+                # sag-sola sallanir. (BUG FIX)
+                gecikme = 0.15
+                hiz_buyukluk = math.hypot(oncelikli_hedef.hiz_x, oncelikli_hedef.hiz_y)
+                if hiz_buyukluk >= HIZ_ONLEME_ESIK_PXPS:
+                    onleme_x = oncelikli_hedef.x + oncelikli_hedef.hiz_x * gecikme
+                    onleme_y = oncelikli_hedef.y + oncelikli_hedef.hiz_y * gecikme
+                else:
+                    onleme_x = oncelikli_hedef.x
+                    onleme_y = oncelikli_hedef.y
                 delta_x  = onleme_x - frame_w/2.0
                 delta_y  = onleme_y - frame_h/2.0
                 oncelikli_hedef.delta_x = delta_x
@@ -542,18 +586,23 @@ class AnaEkran(QMainWindow):
                 self.pid_pan._integral  *= 0.95
                 self.pid_tilt._integral *= 0.95
 
-            # PID: normalize hata (±1) → bu karede hareket edilecek derece
-            # Kp=18: tam ekran hata → 18°/kare; 12px hata (norm≈0.02) → 0.36°/kare
+            # PID: normalize hata (±1) → bu karede hareket edilecek derece (istenen)
             delta_pan  = self.pid_pan.hesapla(norm_x)
             delta_tilt = self.pid_tilt.hesapla(norm_y)
 
             # ── Fiziksel Sınır Senkronizasyonu (KRİTİK) ──
-            # Arduino hedefeGit() tek komut başına MAX_ADIM_DERECE'den fazla harekeт edemez.
-            # Python sanal pozisyonu (durum.servo_pan) bu sınırı aşarsa fiziksel pozisyon
-            # geride kalır: sanal konum birikir → hedef merkezde bile servo durmaz (overshoot).
-            # Çözüm: Python delta'sını da Arduino ile aynı üst sınıra kısıtla.
-            delta_pan  = max(-SERVO_PAN_MAX_DELTA,  min(SERVO_PAN_MAX_DELTA,  delta_pan))
-            delta_tilt = max(-SERVO_TILT_MAX_DELTA, min(SERVO_TILT_MAX_DELTA, delta_tilt))
+            # AccelStepper (Arduino) tek komutta sabit bir dereceyle sınırlı değil;
+            # kendi hız/ivme profiliyle SERVO_MAX_DEG_PER_SEC derece/saniyeyi
+            # aşamaz. Python'daki "sanal" pozisyon (durum.servo_pan) bu gerçek
+            # fiziksel hızdan daha hızlı büyürse, motor hiç yetişemeden Python
+            # hedefe ulaşıldığını sanır ve bir sonraki karede yeni, tutarsız bir
+            # açı gönderir → gerçek pozisyon gittikçe sapar ("rastgele nokta").
+            # Çözüm: bu karede izin verilen azami hareketi GERÇEK geçen süreye
+            # (dt) göre hesapla, sabit bir sayı değil.
+            dt_guvenli   = min(max(dt, 1e-3), 0.1)
+            max_delta    = SERVO_MAX_DEG_PER_SEC * dt_guvenli
+            delta_pan    = max(-max_delta, min(max_delta, delta_pan))
+            delta_tilt   = max(-max_delta, min(max_delta, delta_tilt))
 
             # Servo pozisyonunu artımlı güncelle (PID hız kontrolcüsü olarak çalışır)
             target_pan  = self.durum.servo_pan  + delta_pan

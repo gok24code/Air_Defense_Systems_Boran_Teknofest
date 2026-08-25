@@ -27,9 +27,38 @@ ATES_GUVEN_ESIK = 0.55
 SERVO_SMOOTH_RATIO = 0.15
 SERVO_PIX_DEADZONE = 12
 
-# Arduino MAX_ADIM_DERECE ile senkron kalmali
-SERVO_PAN_MAX_DELTA = 10.0
-SERVO_TILT_MAX_DELTA = 8.0
+# Hiz-tahmini onleme (lead) esigi: hedefin ham piksel hizi (px/s) bu esigin
+# altindaysa "hareket ediyor" sayilmaz, onleme uygulanmaz. hiz_x/hiz_y HAM
+# (filtresiz) piksel konumlarindan turetiliyor; sabit/yavas duran bir hedefte
+# bu ham hiz sadece algilama gurultusudur (kutu titremesi) ve onleme_x/y'ye
+# eklenince hedef sabit dursa bile nisangahi sag-sola sallar. Esigin
+# uzerindeyse (gercekten hareket eden hedef) onleme normal calisir.
+HIZ_ONLEME_ESIK_PXPS = 40.0
+
+# ── Step Motor Fiziksel Hiz Siniri ──
+# ardu/X_Y_oriented_step_motor_fully_functional.ino icindeki MAX_SPEED_NORMAL
+# ile AYNI OLMALI. Degistirirsen ikisini BIRLIKTE guncelle — aksi halde yazilim
+# motorun fiziksel olarak yetisemeyecegi bir hiz varsayar ve "sanal" servo
+# pozisyonu gercek pozisyondan kopar (overshoot / rastgele noktalara sapma).
+#
+# 600 pps ihtiyatli/guvenli bir baslangic degeridir (28BYJ-48 dislidir, pan/tilt
+# yukunu tasirken 1200-1500 pps gibi degerlerde adim kaybedip gercek pozisyondan
+# sapabilir — "yazilim motora gore hala cok hizli" hissi tam olarak budur).
+# Motorun GERCEKTE kaybetmeden dondugu en yuksek hizi bulmak icin:
+#   1) Bu degeri (ve .ino'dakini) kucuk artislarla (ornegin +100) yukselt,
+#   2) Her seferinde HOME komutuyla sifirla, birkac tam-menzil hareket yaptir,
+#   3) Motor "hirlamaya"/senkron kaybetmeye basladigi ilk deger - %20 pay =
+#      guvenli ust sinirin.
+STEPPER_STEPS_PER_DEGREE = 4096.0 / 360.0                              # 28BYJ-48 HALF4WIRE: ~11.38 adim/derece
+STEPPER_MAX_SPEED_PPS    = 600.0                                       # adim/saniye — Arduino ile senkron (asagiya bak)
+SERVO_MAX_DEG_PER_SEC    = STEPPER_MAX_SPEED_PPS / STEPPER_STEPS_PER_DEGREE  # ~131.8 derece/saniye
+
+# Hedef kilidi histerezisi: kilitli hedef sadece bu kadar (puan) daha yuksek
+# oncelikli baska bir hedef cikarsa degistirilir. Yoksa iki hedefin puanlari
+# karede-karede kucuk farklarla yer degistirdiginde kilit sicrar (rastgele
+# noktalara yonelme hissi verir).
+KILIT_HISTEREZIS_PAYI = 15.0
+
 TRAIL_DECAY_RATE = 0.92
 EMA_ALPHA = 0.5
 

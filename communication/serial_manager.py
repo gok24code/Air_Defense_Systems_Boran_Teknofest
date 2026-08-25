@@ -15,6 +15,13 @@ KOMUT PROTOKOLÜ (X_Y_oriented_step_motor_fully_functional.ino ile uyumlu):
     TILT_OFFSET_ARDUINO (45°) eklenir: Y_arduino = 45 + tilt_aci.
     Ham tilt değeri ofsetsiz gönderilseydi negatif değerler Arduino'nun
     constrain(0, 180) sınırında 0'a kırpılır ve aşağı hareket çalışmazdı.
+
+    Not (X ekseni yönü):
+    Motorun fiziksel 0°-180° yönü sağdan-sola, uygulamadaki pan_aci ise
+    soldan-sağa artıyor (motor ile yazılımın sıfır noktası/yönü ters).
+    Bu yüzden gönderirken pan_aci ekseni PAN_EKSEN_MAKS - pan_aci ile
+    çevrilir: yazılımda 0 (tam sol) -> Arduino'ya 135 (motorun solu),
+    yazılımda 135 (tam sağ) -> Arduino'ya 0 (motorun sağı).
 """
 
 import time
@@ -35,6 +42,11 @@ class ArduinoSeriManager:
 
     # Arduino'daki Y ekseni mutlak açı merkezi (autoHome(90.0, 45.0) ile eşleşir)
     TILT_OFFSET_ARDUINO = 45.0
+
+    # Uygulamadaki pan ekseninin üst sınırı (core/constants.py -> SERVO_PAN_MAX
+    # ile AYNI OLMALI). X ekseni yönünü çevirmek için kullanılır — bkz. yukarıdaki
+    # modül docstring'i "Not (X ekseni yönü)".
+    PAN_EKSEN_MAKS = 135.0
 
     def __init__(self):
         self.port: Optional[serial.Serial] = None
@@ -80,7 +92,7 @@ class ArduinoSeriManager:
         Hız sınırı: 50 Hz (20 ms aralık).
 
         Protokol: "<X>,<Y>\\n"  örn. "067.5,045.0\\n"
-            X = pan_aci (0°–180°, uygulamada 0°–135° kullanılıyor)
+            X = PAN_EKSEN_MAKS - pan_aci (motorun fiziksel yönü yazılımla ters — bkz. modül docstring'i)
             Y = TILT_OFFSET_ARDUINO + tilt_aci (uygulamadaki -30..+30 aralığı Arduino'nun 0-180 mutlak ekseninde 15..75'e karşılık gelir)
         """
         simdi = time.time()
@@ -91,8 +103,9 @@ class ArduinoSeriManager:
             return
 
         try:
+            x_arduino = self.PAN_EKSEN_MAKS - pan_aci
             y_arduino = self.TILT_OFFSET_ARDUINO + tilt_aci
-            cmd = f"{pan_aci:06.1f},{y_arduino:06.1f}\n"
+            cmd = f"{x_arduino:06.1f},{y_arduino:06.1f}\n"
             self.port.write(cmd.encode("utf-8"))
             # print(f"[ARDUINO] ← {cmd.strip()}")  # DEBUG: yavaşlatır, gerekince aç
 

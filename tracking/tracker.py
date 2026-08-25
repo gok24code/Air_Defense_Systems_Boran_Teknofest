@@ -56,7 +56,17 @@ class KalmanTakip:
 
 
 class PIDKontrolcu:
-    """Anti-windup ve cikis sinirlamali PID kontrolcu."""
+    """
+    Anti-windup, cikis sinirlamali ve turev-filtreli PID kontrolcu.
+
+    Turev filtresi (D_FILTRE_ALPHA): ham turev terimi (hata-onceki_hata)/dt,
+    yuksek kare hizinda (~60 Hz) piksel/algilama gurultusunu doğrudan
+    yukselttigi icin ani, anlamsiz sicramalara (D-kick) yol aciyordu. Turev
+    ussel hareketli ortalama ile yumusatilarak gurultuye tepki azaltilir,
+    gercek hata degisimine tepki korunur.
+    """
+
+    D_FILTRE_ALPHA = 0.35  # 0=hic filtre yok (eski davranis), 1=turev tamamen donuk
 
     def __init__(self, kp=PID_KP, ki=PID_KI, kd=PID_KD,
                  clamp=(-45.0, 45.0)):
@@ -67,6 +77,7 @@ class PIDKontrolcu:
         self._integral = 0.0
         self._onceki_hata = 0.0
         self._onceki_zaman = time.time()
+        self._d_filtreli = 0.0
 
     def hesapla(self, hata: float) -> float:
         simdi = time.time()
@@ -78,7 +89,9 @@ class PIDKontrolcu:
             min(self.clamp_max / max(self.ki, 1e-6),
                 self._integral + hata * dt))
         i = self.ki * self._integral
-        d = self.kd * (hata - self._onceki_hata) / dt
+        ham_d = (hata - self._onceki_hata) / dt
+        self._d_filtreli += self.D_FILTRE_ALPHA * (ham_d - self._d_filtreli)
+        d = self.kd * self._d_filtreli
         self._onceki_hata = hata
         return max(self.clamp_min, min(self.clamp_max, p + i + d))
 
@@ -86,6 +99,7 @@ class PIDKontrolcu:
         self._integral = 0.0
         self._onceki_hata = 0.0
         self._onceki_zaman = time.time()
+        self._d_filtreli = 0.0
 
 
 class HedefTakipMotoru:

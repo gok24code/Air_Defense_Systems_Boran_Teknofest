@@ -113,7 +113,10 @@ class HibritAlgilayici:
         self.hsv_algilayici = BeyazAlgilayici(hsv_ayar)
         self.yolo = yolo
         self.renk = renk
-        self.hsv_sadece_mod = False
+        # "HIBRIT" (YOLO govde + HSV hassas kilit), "YOLO" (sadece YOLO govde,
+        # HSV yenileme yapilmaz), "HSV" (sadece HSV, YOLO hic calismaz).
+        # Ayri ayri test edebilmek icin arayuzden secilebilir (bkz. main_window).
+        self.algilama_modu = "HIBRIT"
         self._son_balon_merkez: Optional[Tuple[float, float]] = None
 
     @property
@@ -220,7 +223,7 @@ class HibritAlgilayici:
         return en_iyi
 
     def algila(self, kare: np.ndarray, uzak_nesneler=False) -> List[Tuple]:
-        if self.hsv_sadece_mod:
+        if self.algilama_modu == "HSV":
             return self.hsv_algilayici.algila(kare, uzak_nesneler=uzak_nesneler)
 
         yolo_aktif = self.yolo is not None and self.yolo.hazir
@@ -251,10 +254,15 @@ class HibritAlgilayici:
             y1_exp = max(0, y1 - pad_ust)
             roi = kare[y1_exp:y2, x1_exp:x2_exp]
 
-            balon_sonuclar = self.hsv_algilayici.beyaz_algila(roi)
-            balon_adayi = self._balon_adayi_sec(
-                balon_sonuclar, x1_exp, y1_exp, roi.shape[1], roi.shape[0],
-                (bx, by, bw, bh))
+            if self.algilama_modu == "YOLO":
+                # Sadece YOLO: HSV hassas kilit araması yapılmaz, her zaman
+                # ham YOLO gövde kutusu kullanılır (aşağıdaki "else" dalı).
+                balon_adayi = None
+            else:
+                balon_sonuclar = self.hsv_algilayici.beyaz_algila(roi)
+                balon_adayi = self._balon_adayi_sec(
+                    balon_sonuclar, x1_exp, y1_exp, roi.shape[1], roi.shape[0],
+                    (bx, by, bw, bh))
 
             if balon_adayi:
                 target_x = balon_adayi["x"]
