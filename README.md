@@ -161,25 +161,27 @@ git clone https://github.com/<kullanici>/Air_Defense_Systems_Boran_Teknofest.git
 cd Air_Defense_Systems_Boran_Teknofest
 ```
 
-**2. PyTorch CUDA sürümünü yükleyin:**
+**2. Otomatik kurulum scriptini çalıştırın:**
 
 ```bash
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+python install.py
 ```
 
-**3. Diğer bağımlılıkları yükleyin:**
+Bu script; `requirements.txt` bağımlılıklarını, GPU'yu otomatik tespit ederek doğru PyTorch sürümünü (NVIDIA GPU varsa CUDA `cu126`, yoksa CPU-only) ve `ultralytics`'i kurar, ardından `weights/best.pt`'in gerçekten yüklenip yüklenmediğini ve CUDA'nın kullanılıp kullanılmadığını doğrular. Elle kurmak isterseniz:
 
 ```bash
 pip install -r requirements.txt
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126   # GPU yoksa --index-url'siz çalıştırın
+pip install ultralytics
 ```
 
-**4. YOLO model dosyasını yerleştirin:**
+**3. YOLO model dosyasını yerleştirin:**
 
-Eğitilmiş model dosyanızı (`best (1).pt`) proje kök dizinine kopyalayın.
+Eğitilmiş model dosyanızı (`best.pt`) `weights/` klasörüne kopyalayın.
 
 > **Not:** Model dosyası 2 sınıf içermelidir: `dost` ve `düşman` (veya `dusman`).
 
-**5. (Opsiyonel) Logo ikonu:**
+**4. (Opsiyonel) Logo ikonu:**
 
 `logo.png` dosyasını proje kök dizinine koyarsanız pencere ikonu otomatik yüklenir.
 
