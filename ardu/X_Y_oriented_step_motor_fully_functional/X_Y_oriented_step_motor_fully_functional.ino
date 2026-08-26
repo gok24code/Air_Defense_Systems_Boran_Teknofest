@@ -12,7 +12,6 @@
 #define Y_IN3 6
 #define Y_IN4 7
 
-//not limit switch homing için design değiştirilecek
 // Limit Switch Pinleri (GND'ye basınca LOW olur)
 #define LIMIT_PIN_X 2 
 #define LIMIT_PIN_Y 3
@@ -138,19 +137,12 @@ void setup() {
   pinMode(LIMIT_PIN_X, INPUT_PULLUP);
   pinMode(LIMIT_PIN_Y, INPUT_PULLUP);
 
-  // Başlangıç açısı olarak X=90, Y=45 hedefle
-  //autoHome(90.0, 90.0);
-
-//Limit Switch Eklendiğinde Silinecek -- olduğu posizyonu sıfır kabul ediyor
-  stepperX.setCurrentPosition(0);
-  stepperX.moveTo(0);
-  stepperY.setCurrentPosition(0);
-  stepperY.moveTo(0);
-  // Normal çalışma için tepe hızları geri yükle
-  stepperX.setMaxSpeed(MAX_SPEED_NORMAL);
-  stepperX.setAcceleration(ACCEL_NORMAL);
-  stepperY.setMaxSpeed(MAX_SPEED_NORMAL);
-  stepperY.setAcceleration(ACCEL_NORMAL);
+  // Limit switch'ler takildi: acilista gercek homing yapiliyor.
+  // autoHome() kendi icinde hiz/ivme ayarlarini yapip merkeze (90,90)
+  // gittikten sonra normal calisma hizlarini zaten geri yukluyor —
+  // bu yuzden asagida ayrica setCurrentPosition/moveTo(0) YAPILMAMALI
+  // (yapilirsa homing sonucunu hemen ezip sifirlar).
+  autoHome(90.0, 90.0);
 
   Serial.println("--- 2-Eksen Kontrolcu Devrede ---");
 }

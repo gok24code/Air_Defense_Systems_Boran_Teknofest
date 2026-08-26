@@ -4,18 +4,21 @@ Arduino seri haberleşme modülü.
 KOMUT PROTOKOLÜ (X_Y_oriented_step_motor_fully_functional.ino ile uyumlu):
     Tek Arduino, tek seri port — hem X (pan) hem Y (tilt) motorunu sürer.
 
-    Hareket : "<X_aci>,<Y_aci>\\n"  örn. "067.5,045.0\\n"   (X: 0°–180°, Y: 0°–180°)
-    Home    : "HOME\\n"                                     (limit switch ile sıfırlama, merkez X=90/Y=45)
+    Hareket : "<X_aci>,<Y_aci>\\n"  örn. "067.5,090.0\\n"   (X: 0°–180°, Y: 0°–180°)
+    Home    : "HOME\\n"                                     (limit switch ile sıfırlama, merkez X=90/Y=90)
     Ateş    : "F1\\n"                                        (LASER pinini HIGH yapar; sonraki komut LOW'a çeker)
 
     Not (Y ekseni ofseti ve yönü):
     Arduino'daki Y ekseni 0°–180° mutlak açı olarak tanımlı ve "HOME" komutu
-    merkezi Y=45° kabul ediyor. Uygulama içindeki servo_tilt değeri ise
-    -30°..+30° (0 = merkez) aralığında üretiliyor. Bu yüzden gönderirken
-    TILT_OFFSET_ARDUINO (45°) eklenir.
+    (.ino içinde autoHome(90.0, 90.0) çağrısı) merkezi Y=90° kabul ediyor —
+    ÖNCEDEN burada yanlışlıkla 45° yazıyordu, .ino'daki gerçek HOME hedefiyle
+    (90°) uyuşmuyordu; bu tutarsızlık düzeltildi. Uygulama içindeki servo_tilt
+    değeri ise -tilt_menzili..+tilt_menzili (0 = merkez, varsayılan ±30°,
+    menüden ayarlanabilir) aralığında üretiliyor. Bu yüzden gönderirken
+    TILT_OFFSET_ARDUINO (90°) eklenir.
     Ayrıca Y motoru da X gibi fiziksel olarak ters bağlı: servo_tilt arttıkça
     (hedef ekranda aşağı gittikçe) motorun gerçekte hedefin ters yönüne
-    dönmesi gerekiyor (donanımda doğrulandı — bkz. Y_arduino = 45 - tilt_aci).
+    dönmesi gerekiyor (donanımda doğrulandı — bkz. Y_arduino = 90 - tilt_aci).
     Ham tilt değeri ofsetsiz gönderilseydi negatif değerler Arduino'nun
     constrain(0, 180) sınırında 0'a kırpılır ve aşağı hareket çalışmazdı.
 
@@ -43,8 +46,8 @@ class ArduinoSeriManager:
     MIN_GONDERIM_ARALIGI = 0.020  # 20 ms → 50 Hz
     VARSAYILAN_BAUD      = 115200
 
-    # Arduino'daki Y ekseni mutlak açı merkezi (autoHome(90.0, 45.0) ile eşleşir)
-    TILT_OFFSET_ARDUINO = 45.0
+    # Arduino'daki Y ekseni mutlak açı merkezi (autoHome(90.0, 90.0) ile eşleşir)
+    TILT_OFFSET_ARDUINO = 90.0
 
     # Uygulamadaki pan ekseninin üst sınırı (core/constants.py -> SERVO_PAN_MAX
     # ile AYNI OLMALI). X ekseni yönünü çevirmek için kullanılır — bkz. yukarıdaki
@@ -94,10 +97,11 @@ class ArduinoSeriManager:
         Pan ve Tilt açılarını tek Arduino'ya gönderir.
         Hız sınırı: 50 Hz (20 ms aralık).
 
-        Protokol: "<X>,<Y>\\n"  örn. "067.5,045.0\\n"
+        Protokol: "<X>,<Y>\\n"  örn. "090.0,090.0\\n"
             X = PAN_EKSEN_MAKS - pan_aci (motorun fiziksel yönü yazılımla ters — bkz. modül docstring'i)
             Y = TILT_OFFSET_ARDUINO - tilt_aci (motor Y ekseninde de fiziksel olarak ters bağlı — donanımda
-                doğrulandı; uygulamadaki -30..+30 aralığı Arduino'nun 0-180 mutlak ekseninde 75..15'e karşılık gelir)
+                doğrulandı; merkez 90°, tilt_menzili ±30° iken Arduino'nun 0-180 mutlak ekseninde 120..60'a
+                karşılık gelir — tilt_menzili menüden büyütülürse bu aralık genişler)
         """
         simdi = time.time()
         if simdi - self._son_gonderim < self.MIN_GONDERIM_ARALIGI:
@@ -121,7 +125,7 @@ class ArduinoSeriManager:
 
     def home_komutu_gonder(self):
         """
-        Arduino'ya homing komutu gönderir (limit switch ile sıfırlama, ardından X=90/Y=45 merkeze gider).
+        Arduino'ya homing komutu gönderir (limit switch ile sıfırlama, ardından X=90/Y=90 merkeze gider).
         Format: "HOME\\n"
         """
         if self.port and self.port.is_open:

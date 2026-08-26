@@ -20,7 +20,8 @@ from PyQt6.QtWidgets import (
 from core.constants import (
     MERKEZ_AZIMUT, VARSAYILAN_GOV,
     VARSAYILAN_DIKEY_GOV, DIKEY_GOV_MIN, DIKEY_GOV_MAX,
-    SERVO_PAN_MIN, SERVO_PAN_MAX, SERVO_TILT_MIN, SERVO_TILT_MAX,
+    VARSAYILAN_TILT_MENZIL, TILT_MENZIL_MIN, TILT_MENZIL_MAX,
+    SERVO_PAN_MIN, SERVO_PAN_MAX,
     SERVO_MAX_DEG_PER_SEC, KILIT_HISTEREZIS_PAYI,
     PID_KP, PID_KI, PID_KD,
     ATES_OLU_BOLGE, ATES_BEKLEME_SURESI,
@@ -66,6 +67,7 @@ class AnaEkran(QMainWindow):
         self.azimut      = MERKEZ_AZIMUT
         self.gov         = VARSAYILAN_GOV
         self.dikey_gov   = VARSAYILAN_DIKEY_GOV
+        self.tilt_menzil = VARSAYILAN_TILT_MENZIL
         self.kamera_modu = False
         # BUG FIX: mirror (aynala) sabit-monteli hedefleme kamerasi icin
         # varsayilan olarak KAPALI olmali. Acikken sol/sag ters gosteriyordu
@@ -111,7 +113,7 @@ class AnaEkran(QMainWindow):
         self.pid_pan  = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
                                      clamp=(-45.0, 45.0))
         self.pid_tilt = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
-                                     clamp=(-30.0, 30.0))
+                                     clamp=(-self.tilt_menzil, self.tilt_menzil))
         self._onceki_kilitli_id: Optional[int] = None
 
         # ── Ateş Doğrulama ──
@@ -240,6 +242,18 @@ class AnaEkran(QMainWindow):
         self.dikey_gov_oku.setObjectName("gosterge")
         sag.addWidget(self.dikey_gov_oku, alignment=Qt.AlignmentFlag.AlignHCenter)
 
+        # Tilt Menzili (Y ekseni fiziksel hareket menzili — motor testiyle canli ayarlanir)
+        lb3c = QLabel("◆ TİLT MENZİLİ (Y EKSENİ)"); lb3c.setObjectName("bolumBaslik")
+        sag.addWidget(lb3c)
+        self.tilt_menzil_slider = QSlider(Qt.Orientation.Horizontal)
+        self.tilt_menzil_slider.setRange(TILT_MENZIL_MIN, TILT_MENZIL_MAX)
+        self.tilt_menzil_slider.setValue(int(self.tilt_menzil))
+        self.tilt_menzil_slider.valueChanged.connect(self._tilt_menzil_degisti)
+        sag.addWidget(self.tilt_menzil_slider)
+        self.tilt_menzil_oku = QLabel(f"TİLT ±{self.tilt_menzil:.0f}°")
+        self.tilt_menzil_oku.setObjectName("gosterge")
+        sag.addWidget(self.tilt_menzil_oku, alignment=Qt.AlignmentFlag.AlignHCenter)
+
         # Ateş kontrol
         lb4 = QLabel("◆ ATEŞ KONTROL"); lb4.setObjectName("bolumBaslik")
         sag.addWidget(lb4)
@@ -329,10 +343,11 @@ class AnaEkran(QMainWindow):
             "padding:4px;border:1px solid rgba(255,0,0,0.3);border-radius:3px;")
         sag.addWidget(self.ates_durum_lbl)
 
-        # Servo sınır bilgisi
-        sag.addWidget(QLabel(
+        # Servo sınır bilgisi (Tilt menzili slider'ıyla canlı güncellenir)
+        self.servo_sinir_lbl = QLabel(
             f"Servo: Pan {SERVO_PAN_MIN:.0f}°–{SERVO_PAN_MAX:.0f}° | "
-            f"Tilt {SERVO_TILT_MIN:.0f}°–{SERVO_TILT_MAX:.0f}°"))
+            f"Tilt ±{self.tilt_menzil:.0f}°")
+        sag.addWidget(self.servo_sinir_lbl)
 
         # Ekran görüntüsü & HSV panel
         btn_ss = QPushButton("📸 EKRAN GÖRÜNTÜSÜ (F5)"); btn_ss.setObjectName("kontrolBtn")
@@ -394,6 +409,16 @@ class AnaEkran(QMainWindow):
     def _dikey_gov_degisti(self, v):
         self.dikey_gov = float(v)
         self.dikey_gov_oku.setText(f"DGÖV {self.dikey_gov:.0f}° (±{self.dikey_gov/2:.0f}°)")
+
+    def _tilt_menzil_degisti(self, v):
+        self.tilt_menzil = float(v)
+        self.tilt_menzil_oku.setText(f"TİLT ±{self.tilt_menzil:.0f}°")
+        self.servo_sinir_lbl.setText(
+            f"Servo: Pan {SERVO_PAN_MIN:.0f}°–{SERVO_PAN_MAX:.0f}° | "
+            f"Tilt ±{self.tilt_menzil:.0f}°")
+        self.pid_tilt.clamp_min, self.pid_tilt.clamp_max = -self.tilt_menzil, self.tilt_menzil
+        # Menzil daraltıldıysa mevcut servo_tilt yeni sınırın dışında kalmasın
+        self.durum.servo_tilt = max(-self.tilt_menzil, min(self.tilt_menzil, self.durum.servo_tilt))
 
     def _aynala_degisti(self, v):
         self.aynala = (v == Qt.CheckState.Checked.value)
@@ -641,8 +666,8 @@ class AnaEkran(QMainWindow):
             target_pan  = self.durum.servo_pan
             target_tilt = self.durum.servo_tilt
 
-        target_pan  = max(SERVO_PAN_MIN,  min(SERVO_PAN_MAX,  target_pan))
-        target_tilt = max(SERVO_TILT_MIN, min(SERVO_TILT_MAX, target_tilt))
+        target_pan  = max(SERVO_PAN_MIN,       min(SERVO_PAN_MAX,      target_pan))
+        target_tilt = max(-self.tilt_menzil,   min(self.tilt_menzil,  target_tilt))
 
         # Servo pozisyonunu kaydet (lerp yok — PID hız kontrolcüsü olarak çalışır)
         self.durum.servo_pan  = target_pan

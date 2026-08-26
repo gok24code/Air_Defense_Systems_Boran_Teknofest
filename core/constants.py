@@ -22,6 +22,15 @@ SERVO_PAN_MAX = 135.0
 SERVO_TILT_MIN = -30.0
 SERVO_TILT_MAX = 30.0
 
+# Tilt menzili (yarim aralik, derece) - artik menuden canli ayarlanabiliyor.
+# SERVO_TILT_MIN/MAX yukarida sadece varsayilan/gosterge amacli birakildi.
+# Arduino tarafinda merkez 90 derece kabul edildigi icin (bkz. serial_manager.py
+# TILT_OFFSET_ARDUINO ve autoHome(90.0, 90.0)), TILT_MENZIL_MAX=90 secilirse
+# Arduino'ya giden acinin 0-180 sinirinin tam ucuna kadar cikilabilir.
+VARSAYILAN_TILT_MENZIL = 30.0
+TILT_MENZIL_MIN = 10
+TILT_MENZIL_MAX = 90
+
 # PID varsayilan degerler
 PID_KP = 18.0
 PID_KI = 0.4
