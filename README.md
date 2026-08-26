@@ -352,3 +352,7 @@ Bu proje TEKNOFEST yarışması kapsamında geliştirilmiştir.
 ---
 
 _Bu proje, milli teknoloji hamlesi vizyonuyla savunma sanayii odaklı çalışmalar için bir temel teşkil etmektedir._
+
+---
+
+not: x ekseninin şu anki fiziksel/yazılımsal sınırı 0°-90° (merkez 45°), y ekseninin merkezi 90° olarak ayarlandı (bkz. `communication/serial_manager.py`, `PAN_ARDUINO_MERKEZ`/`PAN_ARDUINO_MAKS` ve `.ino`'daki `autoHome(45.0, 90.0)`). x ekseninin gerçek mekanik menzili netleştikçe bu değerler (özellikle 90° sınırı) değişebilir, henüz kesinleşmiş bir kalibrasyon değil.
