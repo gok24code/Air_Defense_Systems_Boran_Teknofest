@@ -10,7 +10,7 @@ from typing import List, Optional
 
 import cv2
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QIcon, QImage, QScreen
+from PyQt6.QtGui import QIcon, QImage
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QSlider, QLabel, QPushButton, QDockWidget, QGroupBox, QGridLayout,
@@ -19,14 +19,18 @@ from PyQt6.QtWidgets import (
 
 from core.constants import (
     MERKEZ_AZIMUT, VARSAYILAN_GOV,
-    SERVO_PAN_MIN, SERVO_PAN_MAX, SERVO_TILT_MIN, SERVO_TILT_MAX,
+    VARSAYILAN_DIKEY_GOV, DIKEY_GOV_MIN, DIKEY_GOV_MAX,
+    VARSAYILAN_TILT_MENZIL, TILT_MENZIL_MIN, TILT_MENZIL_MAX,
+    SERVO_PAN_MIN, SERVO_PAN_MAX,
+    SERVO_MAX_DEG_PER_SEC, KILIT_HISTEREZIS_PAYI,
     PID_KP, PID_KI, PID_KD,
-    ATES_OLU_BOLGE, ATES_BEKLEME_SURESI, SERVO_SMOOTH_RATIO,
-    SERVO_PIX_DEADZONE,
+    ATES_OLU_BOLGE, ATES_BEKLEME_SURESI,
+    SERVO_PIX_DEADZONE, ATES_GUVEN_ESIK,
+    HIZ_ONLEME_ESIK_PXPS,
 )
 from core.models import Hedef
 from detection.hsv_detector import HSVAyarlari, RenkDogrulayici
-from detection.hybrid_detector import CokluYoloManager, HibritAlgilayici
+from detection.hybrid_detector import YoloManager, HibritAlgilayici
 from tracking.tracker import HedefTakipMotoru, PIDKontrolcu
 from communication.serial_manager import ArduinoSeriManager
 from utils.helpers import SimulasyonMotoru, PerformansLog
@@ -53,7 +57,7 @@ class AnaEkran(QMainWindow):
         # ── Algılama & Takip ──
         self.hsv_ayar          = HSVAyarlari()
         self.renk_dogrulayici  = RenkDogrulayici(self.hsv_ayar)
-        self.yolo_algilayici   = CokluYoloManager("weights", guven_esik=0.5)
+        self.yolo_algilayici   = YoloManager("weights", guven_esik=0.5)
         self.algilayici        = HibritAlgilayici(
             self.hsv_ayar, self.yolo_algilayici, self.renk_dogrulayici)
         self.takip             = HedefTakipMotoru(self.hsv_ayar)
@@ -62,8 +66,17 @@ class AnaEkran(QMainWindow):
         # ── Durum ──
         self.azimut      = MERKEZ_AZIMUT
         self.gov         = VARSAYILAN_GOV
+        self.dikey_gov   = VARSAYILAN_DIKEY_GOV
+        self.tilt_menzil = VARSAYILAN_TILT_MENZIL
         self.kamera_modu = False
-        self.aynala      = True
+        # BUG FIX: mirror (aynala) sabit-monteli hedefleme kamerasi icin
+        # varsayilan olarak KAPALI olmali. Acikken sol/sag ters gosteriyordu
+        # (kamera goruntusu VE tum piksel-tabanli hedefleme/aci hesaplari
+        # aynalanmis koordinatlar uzerinden calisiyordu — "hedef solda ama
+        # radar sagda gosteriyor" bunun sonucuydu). "Selfie" tarzi kendine-
+        # bakan kameralarda mantikli olan bu ayar, sabit/donen bir turret
+        # kamerasinda gercek dunya ile ekrani ters dusuruyor.
+        self.aynala      = False
         self._kamera_idx = 0
         self._available_cameras = self._detect_available_cameras()
         print(f"[SİSTEM] Kameralar: {self._available_cameras}")
@@ -93,8 +106,14 @@ class AnaEkran(QMainWindow):
         self._kare_sayaci = 0
 
         # ── PID ──
-        self.pid_pan  = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD, clamp=(-30.0, 30.0))
-        self.pid_tilt = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD, clamp=(-20.0, 20.0))
+        # Buradaki clamp SADECE integral windup'a karşı bir güvenlik sınırıdır
+        # (PID çıkışının mantıksız büyümesini önler). Motorun GERÇEKTEN
+        # yetişebileceği fiziksel hız sınırı ayrı olarak _guncelle() içinde,
+        # her karede SERVO_MAX_DEG_PER_SEC * gerçek_dt ile uygulanır — bkz. aşağıda.
+        self.pid_pan  = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
+                                     clamp=(-45.0, 45.0))
+        self.pid_tilt = PIDKontrolcu(kp=PID_KP, ki=PID_KI, kd=PID_KD,
+                                     clamp=(-self.tilt_menzil, self.tilt_menzil))
         self._onceki_kilitli_id: Optional[int] = None
 
         # ── Ateş Doğrulama ──
@@ -109,11 +128,13 @@ class AnaEkran(QMainWindow):
         self._zamanlayici.timeout.connect(self._guncelle)
         self._zamanlayici.start(16)
 
+        # YOLO yükleme asenkron bitiyor olabilir; 2s sonra durum labelını yenile
+        QTimer.singleShot(2000, self._yolo_durum_guncelle)
+
     # ══════════════════ KAMERA ══════════════════
 
     @staticmethod
     def _detect_available_cameras(max_cameras=5):
-        import sys, time
         found = []
         for idx in range(max_cameras):
             try:
@@ -138,12 +159,11 @@ class AnaEkran(QMainWindow):
                         print(f"[KAMERA] {idx} tespit edildi — {frame.shape}")
                 else:
                     cap.release()
-            except Exception as e:
+            except OSError as e:
                 print(f"[KAMERA {idx}] {e}")
         return found
 
     def _kamera_ac(self, idx: int):
-        import sys, time
         if self.kamera_worker is not None:
             self.kamera_worker.stop()
             self.kamera_worker = None
@@ -161,7 +181,14 @@ class AnaEkran(QMainWindow):
 
     def _on_yeni_kare(self, qimg: QImage, tespitler: list, w: int, h: int):
         if not self.kamera_modu: return
-        self.takip.guncelle(tespitler, self.azimut, self.gov, w, h)
+        # BUG FIX: self.azimut sabit (67.5°, hiç güncellenmiyor) — hedef.aci bu
+        # sabite göre hesaplanınca kamera gerçekte nereye dönmüş olursa olsun
+        # merkezdeki bir hedef her zaman ~67.5° gösteriliyordu. Radar'ın GÖV
+        # konisi ise gerçek servo_pan'e göre çiziliyor (bkz. self.radar.azimut
+        # aşağıda) — iki farklı referans, hedef noktası koninin dışına
+        # kayıyormuş gibi görünüyordu. Artık ikisi de aynı gerçek referansı
+        # (durum.servo_pan) kullanıyor.
+        self.takip.guncelle(tespitler, self.durum.servo_pan, self.gov, w, h, self.dikey_gov)
         self.goruntu.kare_ayarla(qimg)
         panel_ac = self.hsv_dock.isVisible()
         self.algilayici.debug_aktif = panel_ac
@@ -203,6 +230,30 @@ class AnaEkran(QMainWindow):
         self.gov_oku = QLabel(f"GÖV {self.gov:.0f}°"); self.gov_oku.setObjectName("gosterge")
         sag.addWidget(self.gov_oku, alignment=Qt.AlignmentFlag.AlignHCenter)
 
+        # Dikey GÖV
+        lb3b = QLabel("◆ DİKEY GÖRÜŞ AÇISI"); lb3b.setObjectName("bolumBaslik")
+        sag.addWidget(lb3b)
+        self.dikey_gov_slider = QSlider(Qt.Orientation.Horizontal)
+        self.dikey_gov_slider.setRange(DIKEY_GOV_MIN, DIKEY_GOV_MAX)
+        self.dikey_gov_slider.setValue(int(self.dikey_gov))
+        self.dikey_gov_slider.valueChanged.connect(self._dikey_gov_degisti)
+        sag.addWidget(self.dikey_gov_slider)
+        self.dikey_gov_oku = QLabel(f"DGÖV {self.dikey_gov:.0f}° (±{self.dikey_gov/2:.0f}°)")
+        self.dikey_gov_oku.setObjectName("gosterge")
+        sag.addWidget(self.dikey_gov_oku, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        # Tilt Menzili (Y ekseni fiziksel hareket menzili — motor testiyle canli ayarlanir)
+        lb3c = QLabel("◆ TİLT MENZİLİ (Y EKSENİ)"); lb3c.setObjectName("bolumBaslik")
+        sag.addWidget(lb3c)
+        self.tilt_menzil_slider = QSlider(Qt.Orientation.Horizontal)
+        self.tilt_menzil_slider.setRange(TILT_MENZIL_MIN, TILT_MENZIL_MAX)
+        self.tilt_menzil_slider.setValue(int(self.tilt_menzil))
+        self.tilt_menzil_slider.valueChanged.connect(self._tilt_menzil_degisti)
+        sag.addWidget(self.tilt_menzil_slider)
+        self.tilt_menzil_oku = QLabel(f"TİLT ±{self.tilt_menzil:.0f}°")
+        self.tilt_menzil_oku.setObjectName("gosterge")
+        sag.addWidget(self.tilt_menzil_oku, alignment=Qt.AlignmentFlag.AlignHCenter)
+
         # Ateş kontrol
         lb4 = QLabel("◆ ATEŞ KONTROL"); lb4.setObjectName("bolumBaslik")
         sag.addWidget(lb4)
@@ -220,7 +271,7 @@ class AnaEkran(QMainWindow):
         # Sistem Kontrol
         lb5 = QLabel("◆ SİSTEM KONTROL"); lb5.setObjectName("bolumBaslik")
         sag.addWidget(lb5)
-        self.chk_aynala = QCheckBox("Kamera Aynala"); self.chk_aynala.setChecked(True)
+        self.chk_aynala = QCheckBox("Kamera Aynala"); self.chk_aynala.setChecked(False)
         self.chk_aynala.stateChanged.connect(self._aynala_degisti)
         sag.addWidget(self.chk_aynala)
 
@@ -244,21 +295,25 @@ class AnaEkran(QMainWindow):
         yolo_yer.addWidget(self.yolo_guven_lbl); sag.addLayout(yolo_yer)
 
         if not self.yolo_algilayici.hazir:
-            yl = QLabel("⚠ EĞİTİM MODELİ (.pt) BULUNAMADI!")
+            yl = QLabel("⚠ YOLOv11 MODELİ (best.pt) BULUNAMADI!")
             yl.setStyleSheet("color:#FF0000;font-weight:bold;border:1px solid #FF0000;"
                              "padding:4px;border-radius:3px;background:rgba(255,0,0,0.1);")
         else:
-            yl = QLabel(f"YOLO: {len(self.yolo_algilayici.modeller)} MODEL AKTİF ✓")
+            yl = QLabel(f"YOLOv11: {self.yolo_algilayici.model_yolu.name} AKTİF ✓")
             yl.setStyleSheet("color:#00FF66;font-weight:bold;")
         self.yolo_durum_lbl = yl; sag.addWidget(yl)
 
-        self.chk_hsv_sadece = QCheckBox("HSV Sadece Mod (Kırmızı)")
-        self.chk_hsv_sadece.setChecked(False)
-        self.chk_hsv_sadece.stateChanged.connect(self._hsv_sadece_degisti)
-        sag.addWidget(self.chk_hsv_sadece)
+        # Algılama modlarını ayrı ayrı test edebilmek için 3'lü seçim
+        alg_yer = QHBoxLayout(); alg_yer.addWidget(QLabel("Algılama Modu:"))
+        self.algilama_modu_combo = QComboBox()
+        self.algilama_modu_combo.addItems([
+            "HİBRİT (YOLO+HSV)", "SADECE YOLO", "SADECE HSV (Kırmızı)",
+        ])
+        self.algilama_modu_combo.currentIndexChanged.connect(self._algilama_modu_degisti)
+        alg_yer.addWidget(self.algilama_modu_combo); sag.addLayout(alg_yer)
 
         # PID Ayarları
-        gb_pid = QGroupBox("◆ PID SERVO KONTROL")
+        gb_pid = QGroupBox("◆ PID KATSAYI MANUEL AYARLAMA MENÜSÜ")
         gb_pid.setStyleSheet("QGroupBox{color:#FFAA00;font-weight:bold;font-size:10px;}")
         pid_yer = QGridLayout(gb_pid); pid_yer.setSpacing(3)
         self.pid_kp_slider = QSlider(Qt.Orientation.Horizontal)
@@ -288,10 +343,11 @@ class AnaEkran(QMainWindow):
             "padding:4px;border:1px solid rgba(255,0,0,0.3);border-radius:3px;")
         sag.addWidget(self.ates_durum_lbl)
 
-        # Servo sınır bilgisi
-        sag.addWidget(QLabel(
+        # Servo sınır bilgisi (Tilt menzili slider'ıyla canlı güncellenir)
+        self.servo_sinir_lbl = QLabel(
             f"Servo: Pan {SERVO_PAN_MIN:.0f}°–{SERVO_PAN_MAX:.0f}° | "
-            f"Tilt {SERVO_TILT_MIN:.0f}°–{SERVO_TILT_MAX:.0f}°"))
+            f"Tilt ±{self.tilt_menzil:.0f}°")
+        sag.addWidget(self.servo_sinir_lbl)
 
         # Ekran görüntüsü & HSV panel
         btn_ss = QPushButton("📸 EKRAN GÖRÜNTÜSÜ (F5)"); btn_ss.setObjectName("kontrolBtn")
@@ -299,20 +355,16 @@ class AnaEkran(QMainWindow):
         self.btn_hsv = QPushButton("🎨 HSV AYARLARI AÇ/KAPAT"); self.btn_hsv.setObjectName("kontrolBtn")
         self.btn_hsv.pressed.connect(self._hsv_toggle); sag.addWidget(self.btn_hsv)
 
-        # ── Seri Port Kontrolü (YENİ ArduinoSeriManager ile) ──
-        gb_serial = QGroupBox("◆ SERİ PORT KONTROL (X & Y)")
+        # ── Seri Port Kontrolü (Tek Arduino — X & Y birleşik) ──
+        gb_serial = QGroupBox("◆ SERİ PORT KONTROL (Arduino X+Y)")
         gb_serial.setObjectName("bolumBaslik")
         vb = QVBoxLayout(gb_serial)
 
         portlar = self.seri.mevcut_portlar()
 
-        xlay = QHBoxLayout(); xlay.addWidget(QLabel("X-Port (Pan):"))
-        self.serial_combo_x = QComboBox(); self.serial_combo_x.addItems(portlar)
-        xlay.addWidget(self.serial_combo_x); vb.addLayout(xlay)
-
-        ylay = QHBoxLayout(); ylay.addWidget(QLabel("Y-Port (Tilt):"))
-        self.serial_combo_y = QComboBox(); self.serial_combo_y.addItems(portlar)
-        ylay.addWidget(self.serial_combo_y); vb.addLayout(ylay)
+        plav = QHBoxLayout(); plav.addWidget(QLabel("Port:"))
+        self.serial_combo = QComboBox(); self.serial_combo.addItems(portlar)
+        plav.addWidget(self.serial_combo); vb.addLayout(plav)
 
         blay = QHBoxLayout(); blay.addWidget(QLabel("Baud Rate:"))
         self.baud_spin = QSpinBox(); self.baud_spin.setRange(9600, 115200)
@@ -324,6 +376,10 @@ class AnaEkran(QMainWindow):
         self.btn_kes = QPushButton("🚫 KES"); self.btn_kes.setObjectName("kontrolBtn")
         self.btn_kes.pressed.connect(self._seri_kes); self.btn_kes.setEnabled(False)
         btnlay.addWidget(self.btn_kes); vb.addLayout(btnlay)
+
+        self.btn_home = QPushButton("🏠 HOME"); self.btn_home.setObjectName("kontrolBtn")
+        self.btn_home.pressed.connect(self.seri.home_komutu_gonder)
+        vb.addWidget(self.btn_home)
         sag.addWidget(gb_serial)
 
         sag.addStretch()
@@ -350,6 +406,20 @@ class AnaEkran(QMainWindow):
     def _gov_degisti(self, v):
         self.gov = float(v); self.gov_oku.setText(f"GÖV {self.gov:.0f}°")
 
+    def _dikey_gov_degisti(self, v):
+        self.dikey_gov = float(v)
+        self.dikey_gov_oku.setText(f"DGÖV {self.dikey_gov:.0f}° (±{self.dikey_gov/2:.0f}°)")
+
+    def _tilt_menzil_degisti(self, v):
+        self.tilt_menzil = float(v)
+        self.tilt_menzil_oku.setText(f"TİLT ±{self.tilt_menzil:.0f}°")
+        self.servo_sinir_lbl.setText(
+            f"Servo: Pan {SERVO_PAN_MIN:.0f}°–{SERVO_PAN_MAX:.0f}° | "
+            f"Tilt ±{self.tilt_menzil:.0f}°")
+        self.pid_tilt.clamp_min, self.pid_tilt.clamp_max = -self.tilt_menzil, self.tilt_menzil
+        # Menzil daraltıldıysa mevcut servo_tilt yeni sınırın dışında kalmasın
+        self.durum.servo_tilt = max(-self.tilt_menzil, min(self.tilt_menzil, self.durum.servo_tilt))
+
     def _aynala_degisti(self, v):
         self.aynala = (v == Qt.CheckState.Checked.value)
         if self.kamera_worker: self.kamera_worker.aynala = self.aynala
@@ -361,8 +431,21 @@ class AnaEkran(QMainWindow):
         self.yolo_guven_lbl.setText(f"{v}%")
         if self.yolo_algilayici: self.yolo_algilayici.guven_esik = v/100.0
 
-    def _hsv_sadece_degisti(self, v):
-        self.algilayici.hsv_sadece_mod = (v == Qt.CheckState.Checked.value)
+    def _yolo_durum_guncelle(self):
+        """YOLO yükleme tamamlandıktan sonra UI labelını gerçek duruma göre güncelle."""
+        if not hasattr(self, "yolo_durum_lbl"):
+            return
+        if self.yolo_algilayici.hazir:
+            self.yolo_durum_lbl.setText(f"YOLOv11: {self.yolo_algilayici.model_yolu.name} AKTIF")
+            self.yolo_durum_lbl.setStyleSheet("color:#00FF66;font-weight:bold;")
+        else:
+            self.yolo_durum_lbl.setText("YOLOv11 MODELI (best.pt) BULUNAMADI!")
+            self.yolo_durum_lbl.setStyleSheet(
+                "color:#FF0000;font-weight:bold;border:1px solid #FF0000;"
+                "padding:4px;border-radius:3px;background:rgba(255,0,0,0.1);")
+
+    def _algilama_modu_degisti(self, idx):
+        self.algilayici.algilama_modu = ("HIBRIT", "YOLO", "HSV")[idx]
 
     def _pid_kp_degisti(self, v):
         kp = v/100.0; self.pid_kp_lbl.setText(f"{kp:.2f}")
@@ -388,7 +471,7 @@ class AnaEkran(QMainWindow):
         self.goruntu.ates_efekti()
         hedefler = self.takip.hedefler if self.kamera_modu else self.simulasyon.hedefler
         adaylar  = [h for h in hedefler
-                    if h.tehdit and not h.vuruldu and abs(h.aci - self.azimut) <= self.gov/2]
+                    if h.tehdit and not h.vuruldu and abs(h.aci - self.durum.servo_pan) <= self.gov/2]
         if adaylar:
             en_yakin = min(adaylar, key=lambda h: h.mesafe_tahmini)
             en_yakin.vuruldu = True; en_yakin.yok_olma_sayaci = 45
@@ -409,18 +492,17 @@ class AnaEkran(QMainWindow):
             self.btn_baslat.setText("▶ YARIŞMA BAŞLAT")
 
     def _seri_baglan(self):
-        px = self.serial_combo_x.currentText()
-        py = self.serial_combo_y.currentText()
+        p = self.serial_combo.currentText()
         baud = self.baud_spin.value()
-        if self.seri.baglan(px, py, baud):
+        if self.seri.baglan(p, baud):
             self.btn_baglan.setEnabled(False); self.btn_kes.setEnabled(True)
-            self.serial_combo_x.setEnabled(False); self.serial_combo_y.setEnabled(False)
+            self.serial_combo.setEnabled(False)
             self.baud_spin.setEnabled(False)
 
     def _seri_kes(self):
         self.seri.baglantiyi_kes()
         self.btn_baglan.setEnabled(True); self.btn_kes.setEnabled(False)
-        self.serial_combo_x.setEnabled(True); self.serial_combo_y.setEnabled(True)
+        self.serial_combo.setEnabled(True)
         self.baud_spin.setEnabled(True)
 
     def keyPressEvent(self, event):
@@ -429,7 +511,10 @@ class AnaEkran(QMainWindow):
         elif k == Qt.Key.Key_R:     self._sifirla()
         elif k == Qt.Key.Key_F5:    self._ekran_goruntusu()
         elif k == Qt.Key.Key_F11:
-            self.showNormal() if self.isFullScreen() else self.showFullScreen()
+            if self.isFullScreen():
+                self.showNormal()
+            else:
+                self.showFullScreen()
         elif k == Qt.Key.Key_H:     self._hsv_toggle()
         elif k == Qt.Key.Key_Q:     self.close()
         else: super().keyPressEvent(event)
@@ -457,13 +542,26 @@ class AnaEkran(QMainWindow):
             if h.vuruldu and h.yok_olma_sayaci > 0:
                 h.yok_olma_sayaci -= 1
 
-        # ── Hedef Seçimi ──
+        # ── Hedef Seçimi (histerezisli) ──
+        # Kilit her karede en yüksek puanlıya kaymaz: birden fazla tehdit
+        # aday olduğunda puanlar kare-kare küçük farklarla yer değiştirebilir
+        # (mesafe/güven jitter'ı). Ham max() kilidin her karede farklı bir
+        # hedefe sıçramasına — ekranda "rastgele noktalara yönelme" hissine —
+        # yol açıyordu. Artık mevcut kilit, rakip en az KILIT_HISTEREZIS_PAYI
+        # kadar daha yüksek puan almadıkça korunur.
         oncelikli_hedef = None
         uygun = [t for t in hedefler
                  if t.tehdit and not t.vuruldu
-                 and abs(t.aci - self.azimut) <= self.gov/2]
+                 and abs(t.aci - self.durum.servo_pan) <= self.gov/2]
         if uygun:
-            oncelikli_hedef = max(uygun, key=lambda t: t.oncelik_puani)
+            en_iyi = max(uygun, key=lambda t: t.oncelik_puani)
+            mevcut = next((t for t in uygun if t.id == self._onceki_kilitli_id), None) \
+                if self._onceki_kilitli_id is not None else None
+            if mevcut is not None and en_iyi.id != mevcut.id and \
+                    en_iyi.oncelik_puani < mevcut.oncelik_puani + KILIT_HISTEREZIS_PAYI:
+                oncelikli_hedef = mevcut
+            else:
+                oncelikli_hedef = en_iyi
 
         kilitli_id = oncelikli_hedef.id if oncelikli_hedef else None
         self.goruntu._kilitli_id = kilitli_id
@@ -482,9 +580,20 @@ class AnaEkran(QMainWindow):
 
         if oncelikli_hedef:
             if self.kamera_modu:
-                gecikme  = 0.15
-                onleme_x = oncelikli_hedef.x + oncelikli_hedef.hiz_x * gecikme
-                onleme_y = oncelikli_hedef.y + oncelikli_hedef.hiz_y * gecikme
+                # Onleme (lead) sadece gercekten hareket eden hedeflerde
+                # uygulanir. hiz_x/hiz_y ham (filtresiz) piksel konumlarindan
+                # turedigi icin sabit duran bir hedefte bile kucuk kutu
+                # titremesinden kaynaklanan "sahte hiz" gosterebilir; bu sahte
+                # hiz onleme_x/y'ye eklenirse nisangah hedef tam ortadayken bile
+                # sag-sola sallanir. (BUG FIX)
+                gecikme = 0.15
+                hiz_buyukluk = math.hypot(oncelikli_hedef.hiz_x, oncelikli_hedef.hiz_y)
+                if hiz_buyukluk >= HIZ_ONLEME_ESIK_PXPS:
+                    onleme_x = oncelikli_hedef.x + oncelikli_hedef.hiz_x * gecikme
+                    onleme_y = oncelikli_hedef.y + oncelikli_hedef.hiz_y * gecikme
+                else:
+                    onleme_x = oncelikli_hedef.x
+                    onleme_y = oncelikli_hedef.y
                 delta_x  = onleme_x - frame_w/2.0
                 delta_y  = onleme_y - frame_h/2.0
                 oncelikli_hedef.delta_x = delta_x
@@ -495,8 +604,8 @@ class AnaEkran(QMainWindow):
                     if hn > 60:
                         frame_edge_risk = min(1.0, (abs(delta_x)/et)**1.5)
             else:
-                delta_x = (oncelikli_hedef.aci - self.azimut) * (frame_w / self.gov)
-                delta_y = (oncelikli_hedef.yukselti_aci - 0.0)  * (frame_h / 22.5)
+                delta_x = (oncelikli_hedef.aci - self.durum.servo_pan) * (frame_w / self.gov)
+                delta_y = (oncelikli_hedef.yukselti_aci - 0.0)  * (frame_h / (self.dikey_gov / 2.0))
                 onleme_x = frame_w/2.0 + delta_x
                 onleme_y = frame_h/2.0 - delta_y
 
@@ -520,10 +629,23 @@ class AnaEkran(QMainWindow):
                 self.pid_pan._integral  *= 0.95
                 self.pid_tilt._integral *= 0.95
 
-            # PID: normalize hata (±1) → bu karede hareket edilecek derece
-            # Kp=18: tam ekran hata → 18°/kare; 12px hata (norm≈0.02) → 0.36°/kare
+            # PID: normalize hata (±1) → bu karede hareket edilecek derece (istenen)
             delta_pan  = self.pid_pan.hesapla(norm_x)
             delta_tilt = self.pid_tilt.hesapla(norm_y)
+
+            # ── Fiziksel Sınır Senkronizasyonu (KRİTİK) ──
+            # AccelStepper (Arduino) tek komutta sabit bir dereceyle sınırlı değil;
+            # kendi hız/ivme profiliyle SERVO_MAX_DEG_PER_SEC derece/saniyeyi
+            # aşamaz. Python'daki "sanal" pozisyon (durum.servo_pan) bu gerçek
+            # fiziksel hızdan daha hızlı büyürse, motor hiç yetişemeden Python
+            # hedefe ulaşıldığını sanır ve bir sonraki karede yeni, tutarsız bir
+            # açı gönderir → gerçek pozisyon gittikçe sapar ("rastgele nokta").
+            # Çözüm: bu karede izin verilen azami hareketi GERÇEK geçen süreye
+            # (dt) göre hesapla, sabit bir sayı değil.
+            dt_guvenli   = min(max(dt, 1e-3), 0.1)
+            max_delta    = SERVO_MAX_DEG_PER_SEC * dt_guvenli
+            delta_pan    = max(-max_delta, min(max_delta, delta_pan))
+            delta_tilt   = max(-max_delta, min(max_delta, delta_tilt))
 
             # Servo pozisyonunu artımlı güncelle (PID hız kontrolcüsü olarak çalışır)
             target_pan  = self.durum.servo_pan  + delta_pan
@@ -531,7 +653,10 @@ class AnaEkran(QMainWindow):
 
             # Kenara yakın hızlı hedef: geometrik hedefle ağırlıklı karıştır
             if frame_edge_risk > 0.5:
-                geo_pan  = self.takip._px_aci(onleme_x, self.azimut, self.gov, frame_w)
+                # Referans olarak self.azimut (67.5° sabit) değil, servo'nun
+                # GERÇEK mevcut pozisyonu kullanılmalı. Kamera servo ile hareket
+                # ettiğinden görüntü merkezi = servo_pan'dir, azimut değil. (BUG FIX)
+                geo_pan  = self.takip._px_aci(onleme_x, self.durum.servo_pan, self.gov, frame_w)
                 geo_tilt = self.takip._px_yukselti(onleme_y, frame_h)
                 w = frame_edge_risk * 0.5
                 target_pan  = target_pan  * (1.0 - w) + geo_pan  * w
@@ -541,8 +666,8 @@ class AnaEkran(QMainWindow):
             target_pan  = self.durum.servo_pan
             target_tilt = self.durum.servo_tilt
 
-        target_pan  = max(SERVO_PAN_MIN,  min(SERVO_PAN_MAX,  target_pan))
-        target_tilt = max(SERVO_TILT_MIN, min(SERVO_TILT_MAX, target_tilt))
+        target_pan  = max(SERVO_PAN_MIN,       min(SERVO_PAN_MAX,      target_pan))
+        target_tilt = max(-self.tilt_menzil,   min(self.tilt_menzil,  target_tilt))
 
         # Servo pozisyonunu kaydet (lerp yok — PID hız kontrolcüsü olarak çalışır)
         self.durum.servo_pan  = target_pan
@@ -557,7 +682,10 @@ class AnaEkran(QMainWindow):
             if merkezde:
                 if self._merkez_giris_zamani is None:
                     self._merkez_giris_zamani = simdi
-                if simdi - self._merkez_giris_zamani >= adap_bekle:
+                # Güven skoru kontrolü: YOLO tespitinde eşiğin altındaysa ates engellenir
+                guven_yeterli = (oncelikli_hedef.guven == 0.0 or
+                                 oncelikli_hedef.guven >= ATES_GUVEN_ESIK)
+                if simdi - self._merkez_giris_zamani >= adap_bekle and guven_yeterli:
                     self._ates_hazir = True
                 else:
                     self._ates_hazir = False
@@ -593,6 +721,9 @@ class AnaEkran(QMainWindow):
         tilt_degisti = _son_tilt is None or abs(self.durum.servo_tilt - _son_tilt) > _OLUBANT
 
         if pan_degisti or tilt_degisti:
+            if tilt_degisti:
+                y_arduino = self.seri.TILT_OFFSET_ARDUINO - self.durum.servo_tilt
+                print(f"[Y-DEBUG] delta_y={delta_y:+.1f}px  servo_tilt={self.durum.servo_tilt:+.2f}  -> y_arduino={y_arduino:.1f}")
             self.seri.gonder(self.durum.servo_pan, self.durum.servo_tilt)
             self._son_gonderilen_pan  = self.durum.servo_pan
             self._son_gonderilen_tilt = self.durum.servo_tilt
@@ -609,6 +740,7 @@ class AnaEkran(QMainWindow):
         # ── Widget Güncelle ──
         self.goruntu.azimut      = self.durum.servo_pan
         self.goruntu.gov         = self.gov
+        self.goruntu.dikey_gov   = self.dikey_gov
         self.goruntu.kamera_modu = self.kamera_modu
         self.goruntu._fps_gercek = fps
         self.goruntu._ates_hazir = self._ates_hazir

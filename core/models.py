@@ -1,8 +1,8 @@
 """
 Veri sınıfları — Hedef ve ilgili yapılar.
 """
-from dataclasses import dataclass, field
-from .constants import MERKEZ_AZIMUT
+from dataclasses import dataclass
+from core.constants import MERKEZ_AZIMUT
 
 
 @dataclass
@@ -46,8 +46,19 @@ class Hedef:
     tahmin_yuk: float = 0.0
     oncelik_puani: float = 0.0
     kilit_tipi: str = ""
+    kilit_kalitesi: float = 0.0
     onleme_x: float = 0.0
     onleme_y: float = 0.0
     onleme_aci: float = 0.0
     onleme_yuk: float = 0.0
     merkez_suresi: float = 0.0
+    # YOLO Kutusu Koordinatları
+    yolo_x1: int = 0
+    yolo_y1: int = 0
+    yolo_x2: int = 0
+    yolo_y2: int = 0
+    # HSV Hassas Kilitlenme Kutusu (YOLO içindeki kırmızı nesne)
+    hsv_box_x: int = 0
+    hsv_box_y: int = 0
+    hsv_box_w: int = 0
+    hsv_box_h: int = 0

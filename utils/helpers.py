@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import List
 
-from core.constants import MIN_AZIMUT, MAX_AZIMUT, MERKEZ_AZIMUT
+from core.constants import MIN_AZIMUT, MAX_AZIMUT
 from core.models import Hedef
 
 
@@ -67,13 +67,13 @@ class PerformansLog:
                 "servo_pan", "servo_tilt", "algilama_modu",
                 "ates_hazir", "oncelik_puani"])
             print(f"[LOG] {dosya_adi}")
-        except Exception as e:
+        except (OSError, IOError) as e:
             print(f"[LOG HATA] {e}"); self.aktif = False
 
     def kaydet(self, fps, hedef_sayisi, tehdit_sayisi, kilitli_id,
                delta_x, delta_y, servo_pan, servo_tilt,
                algilama_modu, ates_hazir, oncelik_puani):
-        if not self.aktif or not self._writer: return
+        if not self.aktif or not self._writer or not self._dosya or self._dosya.closed: return
         try:
             zaman_ms = int((time.time() - self._baslangic) * 1000)
             self._writer.writerow([
@@ -81,10 +81,10 @@ class PerformansLog:
                 kilitli_id or "", f"{delta_x:.1f}", f"{delta_y:.1f}",
                 f"{servo_pan:.2f}", f"{servo_tilt:.2f}",
                 algilama_modu, ates_hazir, f"{oncelik_puani:.2f}"])
-        except Exception:
+        except OSError:
             pass
 
     def kapat(self):
         if self._dosya:
             try: self._dosya.close()
-            except Exception: pass
+            except OSError: pass

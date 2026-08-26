@@ -2,8 +2,11 @@
 Kamera okuma ve görüntü işleme — ayrı QThread.
 Ana arayüzü bloke etmeden 60 FPS hedefler.
 """
-import cv2
+import sys
+import time
 from typing import Optional
+
+import cv2
 
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QImage
@@ -34,8 +37,6 @@ class KameraWorker(QThread):
         self.wait()
 
     def run(self):
-        import sys, time
-
         # Linux'ta CAP_DSHOW yok — platforma göre backend seç
         if sys.platform == "win32":
             cap = cv2.VideoCapture(self.idx, cv2.CAP_DSHOW)
@@ -56,6 +57,22 @@ class KameraWorker(QThread):
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT,  720)
         cap.set(cv2.CAP_PROP_BUFFERSIZE,      1)
         cap.set(cv2.CAP_PROP_FPS,            60)
+        try:
+            backend = cap.getBackendName()
+        except Exception:
+            backend = "bilinmiyor"
+        print(
+            "[KAMERA] "
+            f"idx={self.idx} backend={backend} "
+            f"cozunurluk={cap.get(cv2.CAP_PROP_FRAME_WIDTH):.0f}x"
+            f"{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):.0f} "
+            f"fps={cap.get(cv2.CAP_PROP_FPS):.0f} "
+            f"exposure={cap.get(cv2.CAP_PROP_EXPOSURE):.2f} "
+            f"brightness={cap.get(cv2.CAP_PROP_BRIGHTNESS):.2f} "
+            f"contrast={cap.get(cv2.CAP_PROP_CONTRAST):.2f} "
+            f"saturation={cap.get(cv2.CAP_PROP_SATURATION):.2f}",
+            flush=True,
+        )
 
         while self.running:
             ok, kare = cap.read()

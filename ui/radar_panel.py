@@ -12,7 +12,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QWidget
 
 from core.constants import (
-    COL_CYAN, COL_CYAN_DIM, COL_CYAN_MID,
+    COL_CYAN, COL_CYAN_DIM,
     COL_RED, COL_RED_MID,
     COL_GREEN, COL_AMBER, COL_BLUE, COL_BLUE_DIM,
     COL_TEXT, COL_PANEL, COL_PANEL_EDGE,
@@ -38,7 +38,7 @@ class RadarWidget(QWidget):
 
     def hedefleri_ayarla(self, lst): self._hedefler = lst
 
-    def paintEvent(self, event):
+    def paintEvent(self, _event):
         self._tik += 1
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -154,7 +154,7 @@ class DurumPaneli(QWidget):
 
     def hedefleri_ayarla(self, lst): self._hedefler = lst
 
-    def paintEvent(self, event):
+    def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
