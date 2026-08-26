@@ -7,7 +7,14 @@ from PyQt6.QtGui import QColor, QFont
 MIN_AZIMUT = 0.0
 MAX_AZIMUT = 135.0
 MERKEZ_AZIMUT = 67.5
-VARSAYILAN_GOV = 60.0
+VARSAYILAN_GOV = 90.0
+
+# Dikey gorus acisi (toplam derece) - onceden tracker.py icinde sabit 22.5*2=45.0
+# olarak gomuluydu, artik menuden ayarlanabilir. Ust kenar = +DIKEY_GOV/2,
+# alt kenar = -DIKEY_GOV/2.
+VARSAYILAN_DIKEY_GOV = 45.0
+DIKEY_GOV_MIN = 20
+DIKEY_GOV_MAX = 90
 
 # Servo / step motor sinirlari
 SERVO_PAN_MIN = 0.0

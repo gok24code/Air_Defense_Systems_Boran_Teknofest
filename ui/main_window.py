@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 
 from core.constants import (
     MERKEZ_AZIMUT, VARSAYILAN_GOV,
+    VARSAYILAN_DIKEY_GOV, DIKEY_GOV_MIN, DIKEY_GOV_MAX,
     SERVO_PAN_MIN, SERVO_PAN_MAX, SERVO_TILT_MIN, SERVO_TILT_MAX,
     SERVO_MAX_DEG_PER_SEC, KILIT_HISTEREZIS_PAYI,
     PID_KP, PID_KI, PID_KD,
@@ -64,6 +65,7 @@ class AnaEkran(QMainWindow):
         # ── Durum ──
         self.azimut      = MERKEZ_AZIMUT
         self.gov         = VARSAYILAN_GOV
+        self.dikey_gov   = VARSAYILAN_DIKEY_GOV
         self.kamera_modu = False
         # BUG FIX: mirror (aynala) sabit-monteli hedefleme kamerasi icin
         # varsayilan olarak KAPALI olmali. Acikken sol/sag ters gosteriyordu
@@ -184,7 +186,7 @@ class AnaEkran(QMainWindow):
         # aşağıda) — iki farklı referans, hedef noktası koninin dışına
         # kayıyormuş gibi görünüyordu. Artık ikisi de aynı gerçek referansı
         # (durum.servo_pan) kullanıyor.
-        self.takip.guncelle(tespitler, self.durum.servo_pan, self.gov, w, h)
+        self.takip.guncelle(tespitler, self.durum.servo_pan, self.gov, w, h, self.dikey_gov)
         self.goruntu.kare_ayarla(qimg)
         panel_ac = self.hsv_dock.isVisible()
         self.algilayici.debug_aktif = panel_ac
@@ -225,6 +227,18 @@ class AnaEkran(QMainWindow):
         sag.addWidget(self.gov_slider)
         self.gov_oku = QLabel(f"GÖV {self.gov:.0f}°"); self.gov_oku.setObjectName("gosterge")
         sag.addWidget(self.gov_oku, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        # Dikey GÖV
+        lb3b = QLabel("◆ DİKEY GÖRÜŞ AÇISI"); lb3b.setObjectName("bolumBaslik")
+        sag.addWidget(lb3b)
+        self.dikey_gov_slider = QSlider(Qt.Orientation.Horizontal)
+        self.dikey_gov_slider.setRange(DIKEY_GOV_MIN, DIKEY_GOV_MAX)
+        self.dikey_gov_slider.setValue(int(self.dikey_gov))
+        self.dikey_gov_slider.valueChanged.connect(self._dikey_gov_degisti)
+        sag.addWidget(self.dikey_gov_slider)
+        self.dikey_gov_oku = QLabel(f"DGÖV {self.dikey_gov:.0f}° (±{self.dikey_gov/2:.0f}°)")
+        self.dikey_gov_oku.setObjectName("gosterge")
+        sag.addWidget(self.dikey_gov_oku, alignment=Qt.AlignmentFlag.AlignHCenter)
 
         # Ateş kontrol
         lb4 = QLabel("◆ ATEŞ KONTROL"); lb4.setObjectName("bolumBaslik")
@@ -377,6 +391,10 @@ class AnaEkran(QMainWindow):
     def _gov_degisti(self, v):
         self.gov = float(v); self.gov_oku.setText(f"GÖV {self.gov:.0f}°")
 
+    def _dikey_gov_degisti(self, v):
+        self.dikey_gov = float(v)
+        self.dikey_gov_oku.setText(f"DGÖV {self.dikey_gov:.0f}° (±{self.dikey_gov/2:.0f}°)")
+
     def _aynala_degisti(self, v):
         self.aynala = (v == Qt.CheckState.Checked.value)
         if self.kamera_worker: self.kamera_worker.aynala = self.aynala
@@ -428,7 +446,7 @@ class AnaEkran(QMainWindow):
         self.goruntu.ates_efekti()
         hedefler = self.takip.hedefler if self.kamera_modu else self.simulasyon.hedefler
         adaylar  = [h for h in hedefler
-                    if h.tehdit and not h.vuruldu and abs(h.aci - self.azimut) <= self.gov/2]
+                    if h.tehdit and not h.vuruldu and abs(h.aci - self.durum.servo_pan) <= self.gov/2]
         if adaylar:
             en_yakin = min(adaylar, key=lambda h: h.mesafe_tahmini)
             en_yakin.vuruldu = True; en_yakin.yok_olma_sayaci = 45
@@ -509,7 +527,7 @@ class AnaEkran(QMainWindow):
         oncelikli_hedef = None
         uygun = [t for t in hedefler
                  if t.tehdit and not t.vuruldu
-                 and abs(t.aci - self.azimut) <= self.gov/2]
+                 and abs(t.aci - self.durum.servo_pan) <= self.gov/2]
         if uygun:
             en_iyi = max(uygun, key=lambda t: t.oncelik_puani)
             mevcut = next((t for t in uygun if t.id == self._onceki_kilitli_id), None) \
@@ -561,8 +579,8 @@ class AnaEkran(QMainWindow):
                     if hn > 60:
                         frame_edge_risk = min(1.0, (abs(delta_x)/et)**1.5)
             else:
-                delta_x = (oncelikli_hedef.aci - self.azimut) * (frame_w / self.gov)
-                delta_y = (oncelikli_hedef.yukselti_aci - 0.0)  * (frame_h / 22.5)
+                delta_x = (oncelikli_hedef.aci - self.durum.servo_pan) * (frame_w / self.gov)
+                delta_y = (oncelikli_hedef.yukselti_aci - 0.0)  * (frame_h / (self.dikey_gov / 2.0))
                 onleme_x = frame_w/2.0 + delta_x
                 onleme_y = frame_h/2.0 - delta_y
 
@@ -678,6 +696,9 @@ class AnaEkran(QMainWindow):
         tilt_degisti = _son_tilt is None or abs(self.durum.servo_tilt - _son_tilt) > _OLUBANT
 
         if pan_degisti or tilt_degisti:
+            if tilt_degisti:
+                y_arduino = self.seri.TILT_OFFSET_ARDUINO - self.durum.servo_tilt
+                print(f"[Y-DEBUG] delta_y={delta_y:+.1f}px  servo_tilt={self.durum.servo_tilt:+.2f}  -> y_arduino={y_arduino:.1f}")
             self.seri.gonder(self.durum.servo_pan, self.durum.servo_tilt)
             self._son_gonderilen_pan  = self.durum.servo_pan
             self._son_gonderilen_tilt = self.durum.servo_tilt
@@ -694,6 +715,7 @@ class AnaEkran(QMainWindow):
         # ── Widget Güncelle ──
         self.goruntu.azimut      = self.durum.servo_pan
         self.goruntu.gov         = self.gov
+        self.goruntu.dikey_gov   = self.dikey_gov
         self.goruntu.kamera_modu = self.kamera_modu
         self.goruntu._fps_gercek = fps
         self.goruntu._ates_hazir = self._ates_hazir

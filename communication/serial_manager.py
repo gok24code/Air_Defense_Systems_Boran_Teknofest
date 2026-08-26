@@ -8,11 +8,14 @@ KOMUT PROTOKOLÜ (X_Y_oriented_step_motor_fully_functional.ino ile uyumlu):
     Home    : "HOME\\n"                                     (limit switch ile sıfırlama, merkez X=90/Y=45)
     Ateş    : "F1\\n"                                        (LASER pinini HIGH yapar; sonraki komut LOW'a çeker)
 
-    Not (Y ekseni ofseti):
+    Not (Y ekseni ofseti ve yönü):
     Arduino'daki Y ekseni 0°–180° mutlak açı olarak tanımlı ve "HOME" komutu
     merkezi Y=45° kabul ediyor. Uygulama içindeki servo_tilt değeri ise
     -30°..+30° (0 = merkez) aralığında üretiliyor. Bu yüzden gönderirken
-    TILT_OFFSET_ARDUINO (45°) eklenir: Y_arduino = 45 + tilt_aci.
+    TILT_OFFSET_ARDUINO (45°) eklenir.
+    Ayrıca Y motoru da X gibi fiziksel olarak ters bağlı: servo_tilt arttıkça
+    (hedef ekranda aşağı gittikçe) motorun gerçekte hedefin ters yönüne
+    dönmesi gerekiyor (donanımda doğrulandı — bkz. Y_arduino = 45 - tilt_aci).
     Ham tilt değeri ofsetsiz gönderilseydi negatif değerler Arduino'nun
     constrain(0, 180) sınırında 0'a kırpılır ve aşağı hareket çalışmazdı.
 
@@ -93,7 +96,8 @@ class ArduinoSeriManager:
 
         Protokol: "<X>,<Y>\\n"  örn. "067.5,045.0\\n"
             X = PAN_EKSEN_MAKS - pan_aci (motorun fiziksel yönü yazılımla ters — bkz. modül docstring'i)
-            Y = TILT_OFFSET_ARDUINO + tilt_aci (uygulamadaki -30..+30 aralığı Arduino'nun 0-180 mutlak ekseninde 15..75'e karşılık gelir)
+            Y = TILT_OFFSET_ARDUINO - tilt_aci (motor Y ekseninde de fiziksel olarak ters bağlı — donanımda
+                doğrulandı; uygulamadaki -30..+30 aralığı Arduino'nun 0-180 mutlak ekseninde 75..15'e karşılık gelir)
         """
         simdi = time.time()
         if simdi - self._son_gonderim < self.MIN_GONDERIM_ARALIGI:
@@ -104,7 +108,7 @@ class ArduinoSeriManager:
 
         try:
             x_arduino = self.PAN_EKSEN_MAKS - pan_aci
-            y_arduino = self.TILT_OFFSET_ARDUINO + tilt_aci
+            y_arduino = self.TILT_OFFSET_ARDUINO - tilt_aci
             cmd = f"{x_arduino:06.1f},{y_arduino:06.1f}\n"
             self.port.write(cmd.encode("utf-8"))
             # print(f"[ARDUINO] ← {cmd.strip()}")  # DEBUG: yavaşlatır, gerekince aç

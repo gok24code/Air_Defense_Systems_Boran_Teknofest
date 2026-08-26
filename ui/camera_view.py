@@ -13,7 +13,7 @@ from core.constants import (
     COL_AMBER, COL_BG, COL_BLUE, COL_CYAN, COL_CYAN_DIM, COL_CYAN_MID,
     COL_GREEN, COL_GRID, COL_GRID_MAJOR, COL_RED, COL_RED_MID, COL_TEXT,
     COL_WHITE, COL_WHITE_DIM, COL_WHITE_MID,
-    MAX_AZIMUT, MERKEZ_AZIMUT, MIN_AZIMUT, VARSAYILAN_GOV,
+    MAX_AZIMUT, MERKEZ_AZIMUT, MIN_AZIMUT, VARSAYILAN_GOV, VARSAYILAN_DIKEY_GOV,
     _FONT_MONO_7, _FONT_MONO_8, _FONT_MONO_9B, _FONT_MONO_10, _FONT_MONO_10B,
 )
 from core.models import Hedef
@@ -29,6 +29,7 @@ class KameraGorunumu(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.azimut = MERKEZ_AZIMUT
         self.gov = VARSAYILAN_GOV
+        self.dikey_gov = VARSAYILAN_DIKEY_GOV
         self.kamera_modu = False
         self._kare: Optional[QImage] = None
         self._hedefler: List[Hedef] = []
@@ -133,7 +134,7 @@ class KameraGorunumu(QWidget):
                     continue
                 delta = hedef.aci - self.azimut
                 bx = int(w / 2 + (delta / self.gov) * w)
-                by = int(h / 2 + (-hedef.yukselti_aci / 25.0) * (h / 2))
+                by = int(h / 2 + (-hedef.yukselti_aci / (self.dikey_gov / 2.0)) * (h / 2))
                 bw = int(hedef.sim_boyut * 2)
                 bhv = int(hedef.sim_boyut * 2)
 

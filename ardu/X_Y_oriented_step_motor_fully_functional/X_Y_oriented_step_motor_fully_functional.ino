@@ -14,14 +14,14 @@
 
 //not limit switch homing için design değiştirilecek
 // Limit Switch Pinleri (GND'ye basınca LOW olur)
-#define LIMIT_PIN_X 2
+#define LIMIT_PIN_X 2 
 #define LIMIT_PIN_Y 3
 
 #define LASER 13
 
 // ================= YAZILIMSAL LIMITLER (SOFT LIMITS) =================
 const float MIN_ANGLE_X = 0.0;
-const float MAX_ANGLE_X = 180.0;
+const float MAX_ANGLE_X = 90.0;
 
 const float MIN_ANGLE_Y = 0.0;
 const float MAX_ANGLE_Y = 180.0;  // Dikey eksen için güvenli aralık
@@ -60,7 +60,7 @@ void autoHome(float targetAngleX = 90.0, float targetAngleY = 90.0) {
   bool yHomed = false;
 
   unsigned long startTime = millis();
-  const unsigned long HOMING_TIMEOUT = 6000; // 6 saniye timeout
+  const unsigned long HOMING_TIMEOUT = 10000; // 10 saniye timeout
 
   // Switch basılana veya süre bitene kadar motorları fiziksel olarak döndür
   while ((!xHomed || !yHomed) && (millis() - startTime < HOMING_TIMEOUT)) {
@@ -167,7 +167,7 @@ void loop() {
     digitalWrite(LASER, LOW);
 
     if (input.equalsIgnoreCase("HOME")) {
-      autoHome(90.0, 45.0);
+      autoHome(90.0, 90.0);
       return;
     }
 
@@ -189,6 +189,15 @@ void loop() {
 
       stepperX.moveTo(degToSteps(safeX));
       stepperY.moveTo(degToSteps(safeY));
+
+      // DEBUG: Y ekseni takip icin - hangi hedefe gidildigini ve mevcut
+      // step pozisyonunu goster (gerekince silinebilir)
+      Serial.print("[Y-ARDUINO] hedefAci=");
+      Serial.print(safeY);
+      Serial.print(" hedefAdim=");
+      Serial.print(degToSteps(safeY));
+      Serial.print(" suankiAdim=");
+      Serial.println(stepperY.currentPosition());
     }
   }
 

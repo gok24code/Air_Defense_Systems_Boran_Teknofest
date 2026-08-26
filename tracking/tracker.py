@@ -139,7 +139,7 @@ class HedefTakipMotoru:
             "hsv_box_h": int(t[18]) if len(t) > 18 else 0,
         }
 
-    def guncelle(self, tespitler, azimut, gov, gen, yuk):
+    def guncelle(self, tespitler, azimut, gov, gen, yuk, dikey_gov=45.0):
         eslenmis: set = set()
 
         for hedef in self.hedefler:
@@ -232,7 +232,7 @@ class HedefTakipMotoru:
                 hedef.kilit_tipi = kilit_tipi
                 hedef.kilit_kalitesi = kilit_kalitesi
                 hedef.aci = self._px_aci(hedef.x, azimut, gov, gen)
-                hedef.yukselti_aci = self._px_yukselti(hedef.y, yuk)
+                hedef.yukselti_aci = self._px_yukselti(hedef.y, yuk, dikey_gov)
                 hedef.mesafe_tahmini = mes
                 for ad, deger in self._ek_alanlar(t).items():
                     setattr(hedef, ad, deger)
@@ -285,7 +285,7 @@ class HedefTakipMotoru:
                 alan=t[4],
                 mesafe_tahmini=self._mesafe(t[4]),
                 aci=self._px_aci(cx, azimut, gov, gen),
-                yukselti_aci=self._px_yukselti(cy, yuk),
+                yukselti_aci=self._px_yukselti(cy, yuk, dikey_gov),
                 tehdit=renk in ("kirmizi", "beyaz"),
                 sinif=t[5] if len(t) > 5 else "",
                 guven=t[6] if len(t) > 6 else 0.0,
@@ -326,8 +326,8 @@ class HedefTakipMotoru:
         return azimut + ofset * (gov / 2.0)
 
     @staticmethod
-    def _px_yukselti(py, yuk):
-        return ((yuk / 2.0 - py) / max(yuk / 2.0, 1)) * 22.5
+    def _px_yukselti(py, yuk, dikey_gov=45.0):
+        return ((yuk / 2.0 - py) / max(yuk / 2.0, 1)) * (dikey_gov / 2.0)
 
     def _mesafe(self, alan):
         return self._hsv.mesafe_k / math.sqrt(max(alan, 1))

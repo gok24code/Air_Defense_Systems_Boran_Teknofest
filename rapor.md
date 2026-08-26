@@ -1,206 +1,121 @@
-# BORAN Hava Savunma Sistemi — İyileştirme Raporu
+# BORAN Hava Savunma Sistemi — Hata Ayıklama Raporu
 
-**Tarih:** 25 Ağustos 2026
-**Konu:** Arduino–yazılım haberleşme protokolü yeniden yapılandırması, hedefleme kararlılığı düzeltmeleri, YOLO algılama arızası ve destekleyici iyileştirmeler
-**Kapsam:** `communication/`, `tracking/`, `ui/`, `core/`, `detection/`, `ardu/X_Y_oriented_step_motor_fully_functional/`, `install.py`
+**Tarih:** 26 Ağustos 2026
+**Konu:** Y ekseni step motor yön kalibrasyonu, hedef takibinin servo hareketi sırasında donması sorunu ve dikey görüş açısı (DGÖV) parametrikleştirilmesi
+**Kapsam:** `communication/`, `tracking/`, `ui/`, `core/`, `ardu/X_Y_oriented_step_motor_fully_functional/`
 
 ---
 
 ## 1. Özet
 
-Bu oturumda sistem üç ana başlıkta test edildi ve iyileştirildi:
+Bu oturumda üç ayrı sorun bildirilmiş, kök sebepleri izole edilerek giderilmiştir:
 
-1. **Arduino haberleşme protokolü** — sistem iki ayrı step motor Arduino'sundan (X ve Y ayrı seri port) tek, birleşik bir Arduino'ya (`X_Y_oriented_step_motor_fully_functional.ino`, AccelStepper tabanlı) geçirildi; yazılım tarafı bu yeni protokole göre yeniden kuruldu.
-2. **Hedefleme kararlılığı** — "hedefe kilitlenmek yerine rastgele noktalara yönelme" ve "sağa-sola kaçma" şikâyetleri araştırıldı; kök sebepler tek tek izole edilip düzeltildi (bkz. Bölüm 3).
-3. **YOLO algılama arızası** — "YOLO görmüyor" sorunu, CUDA/torchvision sürüm uyuşmazlığından kaynaklanan sessiz bir çökme olarak tespit edilip giderildi.
+1. **Y ekseni motorunun tepki vermemesi** — hedef dikey eksende hareket ettirildiğinde motorda herhangi bir hareket (adım sesi) gözlemlenmemiştir.
+2. **Hedef takibinin servo döndükçe donması** — sistem bir hedefe ilk kilitlendiğinde doğru yöne dönmekte, ancak hedef hareketine devam ettikçe (veya servo merkez konumdan uzaklaştıkça) motor güncellemeyi bırakmakta; hedef kaybolup yeniden algılandığında ise tekrar kilitlenebilmektedir.
+3. **Dikey görüş açısının sabit ve ayarlanamaz olması** — görüntünün alt/üst sınırlarına karşılık gelen açı değeri kod içinde sabit tanımlanmış olup arayüzden değiştirilememektedir.
 
-Aşağıda her değişiklik; **sorun**, **kök sebep**, **çözüm** ve **etkilenen dosyalar** başlıklarıyla detaylandırılmıştır.
+Aşağıda her madde; **bildirilen belirti**, **kök sebep**, **uygulanan çözüm** ve **etkilenen dosyalar** başlıkları altında ayrıntılandırılmıştır.
 
 ---
 
-## 2. Arduino Haberleşme Protokolü Yeniden Yapılandırması
+## 2. Y Ekseni Motorunun Tepki Vermemesi
 
-### 2.1 Durum
-Proje daha önce iki ayrı Arduino (`pan_x_axis.ino`, `tilt_y_axis.ino`) ve iki ayrı seri port üzerinden çalışacak şekilde tasarlanmıştı (`"P067.5\n"` / `"T+02.3\n"` formatında). Donanım tarafı, X ve Y eksenini **tek bir Arduino'da** (AccelStepper kütüphanesiyle, iki step motoru aynı anda süren) birleştiren yeni bir sketch'e (`X_Y_oriented_step_motor_fully_functional.ino`) geçti. Yazılım tarafı bu değişikliğe göre güncellenmemişti.
+### 2.1 Bildirilen Belirti
+Hedef görüntüde dikey eksende oynatıldığında Y ekseni step motorunda herhangi bir adım sesi duyulmamış, motorun tilt komutlarına tepki vermediği gözlemlenmiştir.
 
-### 2.2 Yapılan Değişiklikler
+### 2.2 Tanılama
+Sorunun yazılım kaynaklı mı (hesaplanan açı hiç değişmiyor / komut gönderilmiyor) yoksa donanım kaynaklı mı (komut Arduino'ya ulaşıyor ama motor dönmüyor) olduğunu ayırt etmek amacıyla iki noktaya geçici tanılama (debug) çıktısı eklenmiştir:
 
-**`communication/serial_manager.py`** — baştan yazıldı:
-- İki port (`port_x`, `port_y`) yerine **tek port** yönetimi.
-- Yeni protokol: `"<X_açı>,<Y_açı>\n"` (örn. `"067.5,045.0\n"`) — düz virgüllü format, `.ino`'nun `Serial.readStringUntil('\n')` + `indexOf(',')` ayrıştırmasıyla uyumlu.
-- `home_komutu_gonder()` eklendi — `.ino`'nun desteklediği `"HOME\n"` komutunu tetikler (limit switch ile sıfırlama + X=90°/Y=45° merkeze gidiş).
-- `ates_komutu_gonder()` korundu — `"F1\n"` gönderir.
+- `ui/main_window.py` içinde, Y ekseni komutu her gerçekten değiştiğinde hesaplanan piksel hatası, servo açısı ve Arduino'ya gönderilecek nihai değerin konsola basılması sağlanmıştır.
+- `ardu/.../X_Y_oriented_step_motor_fully_functional.ino` içinde, her hareket komutunda hedef açı, hedef adım sayısı ve motorun o anki adım pozisyonunun Seri Port Ekranı'na (Serial Monitor) yazdırılması sağlanmıştır.
 
-**`ardu/.../X_Y_oriented_step_motor_fully_functional.ino`**:
-- Ateş komutu desteği eklendi: `"F1"` alındığında `LASER` pini `HIGH` olur; başka bir komut (hareket veya `HOME`) geldiğinde tekrar `LOW`'a çekilir (önceden LASER `setup()`'ta sabit `HIGH` idi, seri üzerinden hiç kontrol edilmiyordu).
-- `Serial.setTimeout(50)` eklendi — varsayılan 1000ms yerine, bozuk/yarım bir paket geldiğinde motor döngüsünün uzun süre kilitlenmesi önlendi.
+Yapılan test sonucunda, hesaplanan ve gönderilen Y açı değerlerinin **ters yönde** üretildiği doğrulanmıştır: yazılım hedefi bir yöne yönlendirmek için açıyı artırırken, motorun fiziksel olarak ters yöne dönmesi gerektiği görülmüştür.
 
-**`ui/main_window.py`**:
-- Seri port arayüzü, X-Port/Y-Port ayrı seçim kutuları yerine **tek "Port" seçimi**ne indirgendi.
-- Protokolün desteklediği `HOME` komutunu tetiklemek için **"🏠 HOME"** butonu eklendi.
+### 2.3 Kök Sebep
+`communication/serial_manager.py` içinde X ekseni için motorun fiziksel yönünün yazılımla ters olduğu daha önce tespit edilmiş ve `x_arduino = PAN_EKSEN_MAKS - pan_aci` dönüşümüyle telafi edilmişti. Y ekseni için ise böyle bir yön telafisi uygulanmamış, yalnızca merkez ofseti eklenmişti (`y_arduino = TILT_OFFSET_ARDUINO + tilt_aci`). Y motorunun da X motoru gibi fiziksel olarak ters bağlı olduğu, ancak bu durumun yazılıma yansıtılmadığı belirlenmiştir.
 
-### 2.3 Etkilenen Dosyalar
+### 2.4 Uygulanan Çözüm
+`communication/serial_manager.py` içindeki `gonder()` fonksiyonunda Y ekseni dönüşümü, X eksenindeki yön telafisiyle tutarlı olacak şekilde değiştirilmiştir:
+
+```python
+y_arduino = TILT_OFFSET_ARDUINO - tilt_aci   # önceki: TILT_OFFSET_ARDUINO + tilt_aci
+```
+
+Değişiklik sahada test edilmiş, Y ekseni motorunun beklenen yönde ve kesintisiz hareket ettiği doğrulanmıştır. İlgili modül dokümantasyonu (docstring) bu tespiti yansıtacak şekilde güncellenmiştir. Tanılama amacıyla eklenen konsol/Seri Port çıktıları, ileride benzer bir sorun yaşanması ihtimaline karşı kod içinde bırakılmıştır.
+
+### 2.5 Etkilenen Dosyalar
 `communication/serial_manager.py`, `ui/main_window.py`, `ardu/X_Y_oriented_step_motor_fully_functional/X_Y_oriented_step_motor_fully_functional.ino`
 
 ---
 
-## 3. Hedefleme Kararlılığı: "Rastgele Noktalara Yönelme" ve "Sağa-Sola Kaçma"
+## 3. Hedef Takibinin Servo Hareketi Sırasında Donması
 
-Bu şikâyet tek bir bug değil, **birbirinden bağımsız dört ayrı kök sebebin** üst üste binmesinden kaynaklanıyordu. Her biri izole edilip ayrı ayrı düzeltildi.
+### 3.1 Bildirilen Belirti
+Bir hedefe ilk kilitlenme anında sistemin doğru yöne döndüğü, ancak hedef hareketine devam ettikçe servo pozisyonunun güncellenmediği; hedef görüntüden çıkıp yeniden girdiğinde ise takibin tekrar başlayabildiği bildirilmiştir.
 
-### 3.1 Yazılım–Motor Hız Senkronizasyonu (asıl kök sebep)
+### 3.2 Kök Sebep
+`ui/main_window.py` içinde `self.azimut` değişkeni, program başlangıcında bir kez `MERKEZ_AZIMUT` (67.5°) olarak atanmakta ve bu atamadan sonra **hiçbir yerde güncellenmemekteydi**. Buna karşın:
 
-**Sorun:** Yazılım, PID çıktısını her karede (16ms, ~62.5 Hz) sabit bir dereceyle (`SERVO_PAN_MAX_DELTA=10°`, `SERVO_TILT_MAX_DELTA=8°`) sınırlıyordu. Bu sabitler, **artık kullanılmayan eski iki-Arduino'lu firmware'in** komut-başı hareket limitine göre ayarlanmıştı; yeni AccelStepper tabanlı `.ino`'da böyle bir sınır yok.
+- Hedefin sisteme göre mutlak açısı (`hedef.aci`), servo'nun **gerçek, anlık** konumu (`durum.servo_pan`) referans alınarak hesaplanmaktaydı.
+- Ateş adayı filtresi (`_ates_et`), hedef önceliklendirme filtresi (`_guncelle` içindeki `uygun` listesi) ve simülasyon modu delta hesabı ise hâlâ **sabit** `self.azimut` değerine göre karşılaştırma yapmaktaydı.
 
-**Etki:** Teorik olarak yazılım saniyede 500-625° sanal hareket komutlayabiliyordu, motor ise fiziksel olarak çok daha yavaştı. Python'daki "sanal" servo pozisyonu gerçek motor pozisyonundan hızla kopuyor, kamera görüntüsü gerçek (geride kalmış) pozisyonu yansıttığından PID bu farkı sürekli "hata" sanıp tutarsız yeni açılar gönderiyordu — dışarıdan bakıldığında "rastgele noktalara sıçrama" gibi görünüyordu.
+Sonuç olarak servo, görüş açısının (GÖV) yarısından fazla dönerek 67.5° referansından uzaklaştığında, hedef fiziksel olarak görüş alanının tam ortasında olsa dahi "uygun hedef" listesinden düşmekte, öncelikli hedef `None` olarak değerlendirilmekte ve servo son konumunda sabit kalmaktaydı. Hedefin kaybolup yeniden algılanması yeni bir eşleşme/kilit döngüsü başlattığından, tesadüfen uygun aralığa denk gelindiğinde tekrar kilitlenme izlenimi oluşmaktaydı. Kod içinde bu konuya dair yarım bırakılmış bir önceki düzeltme notu da tespit edilmiştir; yalnızca takip motoruna (`HedefTakipMotoru`) giden açı referansı düzeltilmiş, ancak hedef seçimi ve delta hesaplamasında kullanılan referans gözden kaçırılmıştır.
 
-**Çözüm:** `core/constants.py`'ye motorun **gerçek** fiziksel hızından türetilen `SERVO_MAX_DEG_PER_SEC` sabiti eklendi (`STEPPER_MAX_SPEED_PPS / STEPPER_STEPS_PER_DEGREE`). `ui/main_window.py`'de kırpma artık sabit bir sayı değil, **gerçek geçen süreye göre** (`SERVO_MAX_DEG_PER_SEC * dt`) hesaplanıyor. Bu iki değer (Python'daki `STEPPER_MAX_SPEED_PPS` ve `.ino`'daki `MAX_SPEED_NORMAL`) **birbirleriyle senkron tutulmalı** — bkz. Bölüm 7 (Açık Konular).
+### 3.3 Uygulanan Çözüm
+`ui/main_window.py` içinde, sabit `self.azimut` yerine servo'nun gerçek anlık konumu olan `self.durum.servo_pan` kullanılacak şekilde üç noktada düzeltme yapılmıştır:
 
-### 3.2 Hedef Kilidi Sıçraması (histerezis eksikliği)
+- Ateş adayı filtresi (`_ates_et` fonksiyonu),
+- Hedef önceliklendirme/kilit filtresi (`_guncelle` fonksiyonu, `uygun` listesi),
+- Simülasyon modu delta_x hesabı (`_guncelle` fonksiyonu).
 
-**Sorun:** Birden fazla tehdit hedefi varken, en yüksek öncelikli hedef **her karede sıfırdan** yeniden seçiliyordu (`max(uygun, key=...)`). Mesafe/güven skorlarındaki kare-kare küçük dalgalanmalar, kilidin farklı hedefler arasında sıçramasına yol açıyor; her sıçrama PID'i sıfırlayıp ekranın tamamen farklı bir noktasına yönelmesine sebep oluyordu.
+Bu değişiklikle hedef seçimi ve konum hatası hesaplaması, servo'nun döndüğü her açıda kameranın gerçekte baktığı yöne göre yapılmakta; servo pan/tilt ekseninde ne kadar dönerse dönsün, hedef kilitli kaldığı sürece kesintisiz takip sağlanmaktadır.
 
-**Çözüm:** `KILIT_HISTEREZİS_PAYI = 15.0` puanlık bir eşik eklendi — mevcut kilitli hedef, rakip en az bu kadar daha yüksek puan almadıkça korunuyor (`ui/main_window.py`, `_guncelle()`).
-
-### 3.3 PID Türev Gürültüsü
-
-**Sorun:** `PIDKontrolcu`'nun türev terimi (`d = kd*(hata-önceki_hata)/dt`), yüksek kare hızında (~60 Hz) piksel/algılama gürültüsünü doğrudan yükseltip ani "D-kick" sıçramalarına yol açıyordu.
-
-**Çözüm:** `tracking/tracker.py`'deki `PIDKontrolcu`'ya üstel hareketli ortalamalı bir **türev filtresi** eklendi (`D_FILTRE_ALPHA=0.35`). Gürültüye tepki azaltıldı, gerçek hataya tepki korundu.
-
-### 3.4 Sahte Hız / Hatalı "Önleme" (Lead Prediction)
-
-**Sorun:** `onleme_x = hedef.x + hedef.hiz_x * 0.15` (hedefin ileride olacağı noktayı tahmin edip ona nişan alma) hesaplaması, **hedef hiç hareket etmese bile** her zaman uygulanıyordu. `hiz_x/hiz_y`, ham (filtrelenmemiş) piksel konumlarından türetildiğinden, durağan bir hedefte bile algılama kutusunun küçük titremesi "sahte hız" üretiyor ve nişangahın sağa-sola sallanmasına yol açıyordu.
-
-**Çözüm:** `HIZ_ONLEME_ESIK_PXPS = 40.0` (px/s) eşiği eklendi — hedefin ham piksel hızı bu eşiğin altındaysa "duruyor" sayılır, önleme uygulanmaz (`core/constants.py`, `ui/main_window.py`).
-
-### 3.5 Radar/Kamera Referans Uyuşmazlığı
-
-**Sorun:** `main_window.py`'de `self.azimut`, sadece programın başında `MERKEZ_AZIMUT` (67.5°) olarak atanıyor ve **bir daha hiç güncellenmiyordu**. Buna karşın her hedefin mutlak açısı (`hedef.aci`) bu **sabit** referansa göre hesaplanıyordu, radar'ın GÖV konisi ise **gerçek, hareket eden** `servo_pan` değerine göre çiziliyordu. Sonuç: koni gerçek pozisyona göre dönerken, hedef noktası sabit bir referansa göre hesaplanıyor, hedef koninin dışına kaçıyormuş gibi görünüyordu.
-
-**Çözüm:** `_on_yeni_kare()` içinde `self.takip.guncelle(tespitler, self.azimut, ...)` çağrısı `self.takip.guncelle(tespitler, self.durum.servo_pan, ...)` olarak değiştirildi — artık hem koni hem hedef noktası aynı gerçek referansı paylaşıyor.
-
-### Etkilenen Dosyalar
-`core/constants.py`, `tracking/tracker.py`, `ui/main_window.py`
-
----
-
-## 4. Kamera Aynalama (Mirror) — Sol-Sağ Ters Gösterme
-
-**Sorun:** "Kamera Aynala" ayarı varsayılan olarak **açık**tı (`self.aynala = True`). Görüntü çevirme (`cv2.flip`), algılama koordinatları hesaplanmadan **önce** uygulanıyor; yani hem kamera görüntüsü hem de tüm piksel-tabanlı açı/pozisyon hesapları (radar dahil) aynalanmış koordinat uzayında çalışıyordu. Bu ayar "selfie" tarzı kendine bakan bir kamera için doğrudur, ama **sabit/dönen bir turret kamerası için yanlıştır** — fiziksel dünyada sol olan hedef ekranda ve radarda sağ görünüyordu.
-
-**Çözüm:** `self.aynala` ve ilgili arayüz checkbox'ının varsayılanı `False` yapıldı. Radar'ın kendi açı matematiğine dokunulmadı (matematiksel olarak tutarlıydı, sorun kaynağı mirror ayarıydı).
-
-### Etkilenen Dosyalar
+### 3.4 Etkilenen Dosyalar
 `ui/main_window.py`
 
 ---
 
-## 5. Motor Ekseni Yönü Ters Çevirme (Pan Ekseni Kalibrasyonu)
+## 4. Dikey Görüş Açısının (DGÖV) Parametrikleştirilmesi
 
-**Sorun:** Motorun fiziksel 0°-180° ekseni **sağdan sola**, yazılımdaki `pan_aci` değeri ise **soldan sağa** artıyordu — motor ile yazılımın sıfır noktası/yönü ters.
+### 4.1 Bildirilen İstek
+Görüntünün alt ve üst sınırlarına karşılık gelen dikey açı aralığının genişletilmesi ve bu aralığın arayüzden manuel olarak ayarlanabilir hâle getirilmesi talep edilmiştir.
 
-**Çözüm:** `communication/serial_manager.py`'de, sadece Arduino'ya giden **son adımda** eksen çevriliyor (yazılımın kendi iç koordinat sistemine — radar, kamera görünümü, PID — dokunulmuyor):
+### 4.2 Mevcut Durum
+`tracking/tracker.py` içindeki `_px_yukselti()` fonksiyonunda dikey görüş açısı `22.5°` (toplam 45°) olarak sabit kodlanmış durumdaydı: görüntünün en üstü daima +22.5°, en altı daima −22.5° olarak hesaplanmaktaydı. Bu değer, yatay görüş açısından (GÖV) farklı olarak arayüzden değiştirilememekteydi. Ayrıca `ui/camera_view.py` içindeki simülasyon modu çiziminde, aynı açının piksele geri çevrilmesinde `25.0` değeri kullanıldığı, bunun `22.5` ile tutarsız olduğu tespit edilmiştir.
 
-```python
-x_arduino = PAN_EKSEN_MAKS - pan_aci   # 135 - pan_aci
-```
+### 4.3 Uygulanan Çözüm
+- `core/constants.py`'ye `VARSAYILAN_DIKEY_GOV` (45.0), `DIKEY_GOV_MIN` (20) ve `DIKEY_GOV_MAX` (90) sabitleri eklenmiştir.
+- `tracking/tracker.py` içindeki `_px_yukselti()` fonksiyonu ve `guncelle()` metodu, sabit `22.5` değeri yerine dışarıdan parametre olarak alınan `dikey_gov/2` değerini kullanacak şekilde güncellenmiştir.
+- `ui/main_window.py`'ye, mevcut "GÖRÜŞ AÇISI (GÖV)" slider'ının hemen altına **"DİKEY GÖRÜŞ AÇISI"** başlıklı yeni bir slider eklenmiştir (aralık: 20°–90°, varsayılan: 45°). Slider değeri değiştikçe hem takip motoruna hem de görüntü widget'ına iletilmektedir.
+- `ui/camera_view.py`'deki simülasyon modu çiziminde tespit edilen `25.0` tutarsızlığı giderilmiş, hesaplama aynı `dikey_gov` değerine bağlanmıştır.
 
-Yazılımda `pan_aci=0` (tam sol) → Arduino'ya `135` (motorun solu); `pan_aci=135` (tam sağ) → Arduino'ya `0` (motorun sağı). Merkez (67.5°) değişmedi, sadece uçlar yer değiştirdi.
+Bu değişiklikle görüntünün alt/üst sınırlarına karşılık gelen açı, sabit ±22.5° yerine arayüzden 20°–90° (±10°–±45°) aralığında ayarlanabilir hâle getirilmiştir.
 
-### Etkilenen Dosyalar
-`communication/serial_manager.py`
+### 4.4 Önemli Not
+Bu slider, ekran pikselinin karşılık geldiği **hesaplanan** elevasyon açısını (`hedef.yukselti_aci` alanı) ve simülasyon modundaki hedef konum eşlemesini genişletmektedir. Y ekseni step motorunun **fiziksel** hareket aralığı bundan etkilenmemektedir; bu aralık ayrıca `core/constants.py` içindeki `SERVO_TILT_MIN`/`SERVO_TILT_MAX` sabitleri ve Arduino tarafındaki `MAX_ANGLE_Y` soft-limit değeri ile yönetilmektedir. Kamera modunda motor komutu doğrudan piksel farkından hesaplandığından bu slider'dan bağımsız çalışmaktadır.
 
----
-
-## 6. YOLO Algılama Arızası ("YOLO Görmüyor")
-
-### 6.1 Kök Sebep
-Model dosyası (`weights/best.pt`) sorunsuzdu ve doğru konumdaydı. Asıl sorun iki katmanlıydı:
-
-1. **`ultralytics` paketi hiç kurulu değildi** — `requirements.txt`'te yorum satırı olarak bırakılmıştı, bu yüzden `YoloManager` modeli hiç yüklemeye teşebbüs etmiyordu.
-2. Kurulumdan sonra bile, `torch` CUDA'lı sürüme (`+cu126`) geçirilirken **`torchvision` CPU-only kalmıştı**. pip, sürüm numarası aynı göründüğü için (`0.28.0` vs `0.28.0+cu126`) CUDA'lı torchvision'ı hiç kurmamıştı. Sonuç: torchvision'ın CUDA için derlenmemiş NMS (non-max suppression — YOLO'nun tespit kutularını birleştirdiği son adım) fonksiyonu **her tek inference çağrısında** hata veriyor, tespit listesi sessizce boş dönüyordu (hata konsola basılıyordu ama arayüzde görünmüyordu).
-
-### 6.2 Çözüm
-- `ultralytics`, CUDA'lı `torch`/`torchvision` (cu126 index) kuruldu.
-- `torchvision`, `--force-reinstall` ile **CUDA'lı sürüme** (`0.28.0+cu126`) zorla yükseltildi.
-- Doğrulama: rastgele bir görüntüyle inference çalıştırıldı, önceki `torchvision::nms ... CUDA backend` hatası ortadan kalktı.
-- `install.py`'deki GPU kurulum adımına `--force-reinstall` eklendi — bu senkron sorunu bir daha sessizce oluşmasın diye.
-
-### 6.3 Otomatik Kurulum Scripti (`install.py`)
-Kurulumun bir daha gözden kaçmaması için proje köküne `install.py` eklendi. `python install.py` çalıştırıldığında:
-1. `requirements.txt` bağımlılıklarını kurar.
-2. `nvidia-smi` ile GPU tespiti yapar — varsa CUDA'lı, yoksa CPU-only torch/torchvision kurar.
-3. `ultralytics`'i kurar.
-4. `weights/best.pt`'in gerçekten yüklenip yüklenmediğini ve CUDA'nın kullanılıp kullanılmadığını doğrulayıp raporlar.
-
-### Etkilenen Dosyalar
-`install.py`, `README.md` (kurulum talimatları güncellendi)
+### 4.5 Etkilenen Dosyalar
+`core/constants.py`, `tracking/tracker.py`, `ui/main_window.py`, `ui/camera_view.py`
 
 ---
 
-## 7. Algılama Modu Test Seçici
+## 5. Yatay Görüş Açısı (GÖV) Varsayılan Değeri
 
-**İstek:** YOLO, HSV ve Hibrit algılama modlarını ayrı ayrı test edebilme imkânı.
-
-**Yapılan:** "HSV Sadece Mod" checkbox'ı kaldırılıp yerine 3 seçenekli bir **"Algılama Modu"** açılır menüsü eklendi:
-- **HİBRİT (YOLO+HSV)** — varsayılan: YOLO gövde tespiti + kutu içinde HSV hassas kilit.
-- **SADECE YOLO** — HSV hassas kilit araması devre dışı, ham YOLO kutusu kullanılır.
-- **SADECE HSV (Kırmızı)** — YOLO hiç çalışmaz, saf HSV renk tabanlı tespit.
-
-`detection/hybrid_detector.py`'deki `HibritAlgilayici`'ye `algilama_modu` (`"HIBRIT"`/`"YOLO"`/`"HSV"`) alanı eklendi.
-
-**Not:** Hibrit modda YOLO "kapı" görevi görür — YOLO hiçbir şey bulamazsa HSV hiç devreye girmez (HSV sadece YOLO kutusu içinde hassas nokta arar, bağımsız çalışmaz). Bu, mevcut mimarinin bilinçli bir tasarım kararı; değiştirilmesi ayrı bir karar gerektirir.
-
-### Etkilenen Dosyalar
-`detection/hybrid_detector.py`, `ui/main_window.py`
+Yatay görüş açısının varsayılan değeri, talep üzerine `60°`'den `90°`'ye çıkarılmıştır (`core/constants.py`, `VARSAYILAN_GOV`). Değer, arayüzdeki mevcut GÖV slider'ının (20°–120°) aralığı içinde kaldığından başka bir düzenleme gerekmemiştir.
 
 ---
 
-## 8. Arayüz Etiket Değişikliği
-
-"◆ PID SERVO KONTROL" başlığı → **"◆ PID KATSAYI MANUEL AYARLAMA MENÜSÜ"** olarak değiştirildi (`ui/main_window.py`).
-
----
-
-## 9. Test Durumu ve Sınırlamalar
-
-Önemli bir dürüstlük notu: **bu oturumdaki tüm düzeltmeler, kamera fiziksel olarak sabit tutularak** (motor gerçek zamanlı kamerayı döndürmeden) test edildi. Yazılım mantığı (kod okuma, syntax/import kontrolleri, sentetik girdilerle pipeline testleri) doğrulandı, ancak **motor + kamera birlikte gerçek zamanlı çalışırken oluşabilecek kapalı-çevrim gecikmesi (feedback delay) hiç sınanmadı.**
-
-Bu, özellikle şu noktada risk taşıyor: motor komut alıp fiziksel olarak dönene, kamera yeni açıyı yakalayana, görüntü işlenip PID'e geri ulaşana kadar geçen gerçek süre — statik kamera testlerinde bu gecikme sıfırdı, gerçek testte devreye girecek. Kontrol teorisinde, geri besleme döngüsünde gecikme varken agresif kazanç (`PID_KP=18` şu an oldukça yüksek) salınıma (hunting) yol açabilir.
-
-**Önerilen ilk gerçek test protokolü:**
-1. İlk testte `PID_KP`'yi geçici olarak düşürün (örn. 18 → 6-8).
-2. Salınım (sağa-sola sallanma, merkezi geçip geri dönme) olup olmadığını gözlemleyin.
-3. Salınım yoksa Kp'yi arayüzdeki canlı slider'dan kademeli artırarak en agresif kararlı noktayı bulun.
-
----
-
-## 10. Açık Konular / Sonraki Adımlar
-
-1. **⚠️ Senkron kontrolü gerekli:** `.ino` dosyasındaki `MAX_SPEED_NORMAL` şu anda `4000.0` (muhtemelen elle güncellendi), ancak `core/constants.py`'deki `STEPPER_MAX_SPEED_PPS` hâlâ `600.0`. Bu iki değer birbirini yansıtmalı — aksi halde Bölüm 3.1'de düzelttiğimiz "yazılım motordan daha hızlı komut gönderiyor" sorunu geri gelir. Gerçek motor testinden önce bu değer netleştirilip iki dosyada da eşitlenmeli.
-
-2. **Motor güç kaynağı:** Step motorlar şu an Arduino'nun üzerindeki 5V hattından besleniyor. İki motorun (X+Y) eş zamanlı çektiği akım (~500-700mA+) bu hattı zorlayabilir, voltaj düşümüne (sag) ve dolayısıyla adım kaybına (stall) — hatta Arduino'nun kendi resetlenmesine (brownout) — yol açabilir. **Öneri:** ULN2003 sürücü kartlarını Arduino'dan bağımsız, yeterli akımlı (~5V/2A) ayrı bir kaynaktan besleyin; GND'yi Arduino ile ortaklaştırmayı unutmayın. Bu yapıldıktan sonra `MAX_SPEED_NORMAL`/`STEPPER_MAX_SPEED_PPS` değerleri güvenle yeniden yükseltilebilir.
-
-3. **Limit switch homing devre dışı:** `.ino`'nun `setup()` fonksiyonunda `autoHome()` çağrısı yorum satırına alınmış durumda (`//Limit Switch Eklendiğinde Silinecek`) — sistem şu an açılışta bulunduğu fiziksel pozisyonu sıfır kabul ediyor. Limit switch'ler takıldığında bu satırın geri açılması gerekiyor.
-
-4. **Kapalı-çevrim canlı testi henüz yapılmadı** — Bölüm 9'da belirtildiği gibi, motor+kamera birlikte hareket ederken oluşabilecek salınım/gecikme davranışı bir sonraki test aşamasında doğrulanmalı.
-
----
-
-## 11. Değişen Dosyaların Özeti
+## 6. Değişen Dosyaların Özeti
 
 | Dosya | Değişiklik Türü |
 |---|---|
-| `communication/serial_manager.py` | Baştan yazıldı — tek port, yeni protokol, eksen dönüşümleri |
-| `ardu/X_Y_oriented_step_motor_fully_functional/*.ino` | F1/lazer desteği, Serial timeout, hız sabitleri |
-| `ui/main_window.py` | Seri port arayüzü, hedef seçim histerezisi, fiziksel hız senkronu, önleme eşiği, radar referansı, aynalama varsayılanı, algılama modu seçici, PID etiketi |
-| `tracking/tracker.py` | PID türev filtresi |
-| `core/constants.py` | Yeni sabitler: `SERVO_MAX_DEG_PER_SEC`, `STEPPER_MAX_SPEED_PPS`, `KILIT_HISTEREZIS_PAYI`, `HIZ_ONLEME_ESIK_PXPS` |
-| `detection/hybrid_detector.py` | `algilama_modu` (HİBRİT/YOLO/HSV) desteği |
-| `install.py` | Yeni — otomatik kurulum + GPU/CUDA doğrulama scripti |
-| `README.md` | Kurulum talimatları güncellendi |
+| `communication/serial_manager.py` | Y ekseni yön dönüşümü düzeltildi (`+tilt_aci` → `-tilt_aci`), docstring güncellendi |
+| `ardu/X_Y_oriented_step_motor_fully_functional/*.ino` | Y ekseni için tanılama (Serial) çıktısı eklendi |
+| `ui/main_window.py` | Hedef seçimi/ateş/delta hesabında sabit `self.azimut` yerine `durum.servo_pan` kullanımı; Y ekseni tanılama çıktısı; DGÖV slider'ı ve ilgili olay işleyicisi; GÖV varsayılan değeri |
+| `tracking/tracker.py` | `_px_yukselti()` fonksiyonu ve `guncelle()` metodu dikey görüş açısı parametresi alacak şekilde güncellendi |
+| `ui/camera_view.py` | Simülasyon modu çiziminde dikey açı sabiti (`25.0`) kaldırıldı, `dikey_gov`'a bağlandı |
+| `core/constants.py` | `VARSAYILAN_DIKEY_GOV`, `DIKEY_GOV_MIN`, `DIKEY_GOV_MAX` sabitleri eklendi; `VARSAYILAN_GOV` 90°'ye güncellendi |
 
 ---
 
-*Bu rapor, 25 Ağustos 2026 tarihli hata ayıklama ve iyileştirme oturumunun teknik özetidir.*
+*Bu rapor, 26 Ağustos 2026 tarihli hata ayıklama oturumunun teknik özetidir.*
