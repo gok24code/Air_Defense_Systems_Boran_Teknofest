@@ -323,6 +323,27 @@ Sistem tek bir optimize edilmiş **Hibrit** modda çalışır (arayüzden SADECE
 | **Toplam Pipeline** | 25-40 FPS (hibrit mod, GPU)             |
 | **GUI Thread**      | Bağımsız — kamera thread ile donma yok  |
 
+### 🍎 macOS (Apple Silicon) — `mac-stable`
+
+macOS'ta CUDA olmadığı için YOLO eskiden CPU'da çalışıyor ve makineyi ısıtıyordu. Bu sürümde:
+
+- **YOLO cihazı:** CUDA → Apple **MPS (FP16)** → CPU sırasıyla otomatik seçilir. `BORAN_YOLO_CIHAZ=cpu` gibi bir ortam değişkeniyle zorlanabilir.
+- **Kamera:** AVFoundation backend'i, 30 FPS (`KAMERA_HEDEF_FPS`). GUI önceki kareyi işlemeden yeni kare işlenmez, böylece gecikme ve boşa çıkarım birikmez.
+- **Çizim:** Kontrol döngüsü (hedef seçimi, PID, seri gönderim) 60 Hz kalır. Kamera görünümü en fazla 30 Hz, radar ve durum paneli 15 Hz'de çizilir. Animasyonlar gerçek zamana bağlıdır.
+- **Thread sınırları:** torch ve OpenCV için 4 thread. Font olarak Consolas yerine Menlo kullanılır.
+- **App Nap:** `pyobjc-framework-Cocoa` kuruluysa kapatılır; böylece pencere arkada kaldığında kontrol döngüsü yavaşlamaz.
+- **Tanılama çıktısı:** `[Y-DEBUG]` satırları yalnızca `BORAN_DEBUG=1` ile basılır.
+
+Ölçüm (Apple M5, sentetik 30 FPS kamera, hibrit mod, 20 s):
+
+| | Önce | Sonra |
+| --- | --- | --- |
+| Süreç CPU kullanımı | %123 | %36 |
+| İşlenen kare (YOLO) | 7,7/s | 15/s |
+| YOLO cihazı | CPU | MPS FP16 |
+
+Not: Apple GPU, kareler arasında boşluk olduğunda saatini düşürür. Bu yüzden kamera temposunda tek bir karenin çıkarımı ~40-55 ms sürer; arka arkaya ölçümde bu süre ~16 ms'dir. Bu bir enerji tasarrufu davranışıdır.
+
 ---
 
 ## ⚠️ Bilinen Notlar

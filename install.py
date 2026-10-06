@@ -58,7 +58,9 @@ def kur():
         calistir([py, "-m", "pip", "install", "--force-reinstall",
                    "torch", "torchvision", "--index-url", TORCH_CUDA_INDEX])
     else:
-        print("[KURULUM] NVIDIA GPU bulunamadi -> CPU-only torch/torchvision kuruluyor")
+        # macOS'ta PyPI'daki standart torch MPS (Apple GPU) destegiyle gelir.
+        print("[KURULUM] NVIDIA GPU bulunamadi -> standart torch/torchvision kuruluyor"
+              + (" (macOS: MPS destekli)" if sys.platform == "darwin" else " (CPU)"))
         calistir([py, "-m", "pip", "install", "torch", "torchvision"])
 
     print("\n== 3/3: ultralytics (YOLO) ==")
@@ -80,8 +82,13 @@ def dogrula():
         return
 
     cuda_ok = torch.cuda.is_available()
+    mps_ok = sys.platform == "darwin" and torch.backends.mps.is_available()
     if cuda_ok:
         print(f"[DOGRULAMA] torch {torch.__version__} | CUDA: VAR - {torch.cuda.get_device_name(0)}")
+    elif mps_ok:
+        print(f"[DOGRULAMA] torch {torch.__version__} | Apple MPS: VAR - YOLO GPU'da (FP16) calisacak")
+    elif sys.platform == "darwin":
+        print(f"[DOGRULAMA] torch {torch.__version__} | MPS: YOK - CPU modunda calisacak (isinma beklenir)")
     else:
         print(f"[DOGRULAMA] torch {torch.__version__} | CUDA: YOK - CPU modunda calisacak (yavas olabilir)")
         if nvidia_gpu_var_mi():

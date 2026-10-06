@@ -1,6 +1,7 @@
 """
 Kamera gorunumu widget'i - kamera/simulasyon + HUD katmani.
 """
+import time
 from typing import List, Optional
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
@@ -14,6 +15,7 @@ from core.constants import (
     COL_GREEN, COL_GRID, COL_GRID_MAJOR, COL_RED, COL_RED_MID, COL_TEXT,
     COL_WHITE, COL_WHITE_DIM, COL_WHITE_MID,
     MAX_AZIMUT, MERKEZ_AZIMUT, MIN_AZIMUT, VARSAYILAN_GOV, VARSAYILAN_DIKEY_GOV,
+    ANIMASYON_ADIM_HZ,
     _FONT_MONO_7, _FONT_MONO_8, _FONT_MONO_9B, _FONT_MONO_10, _FONT_MONO_10B,
 )
 from core.models import Hedef
@@ -34,6 +36,7 @@ class KameraGorunumu(QWidget):
         self._kare: Optional[QImage] = None
         self._hedefler: List[Hedef] = []
         self._tik = 0
+        self._t0 = time.monotonic()
         self._atis_efekti = 0
         self._kilitli_id: Optional[int] = None
         self._fps_gercek = 0.0
@@ -49,9 +52,13 @@ class KameraGorunumu(QWidget):
         self._atis_efekti = 14
 
     def paintEvent(self, _event):
-        self._tik += 1
+        # Animasyon adımı gerçek zamana bağlı: çizim hızı (60 Hz / macOS'ta
+        # 30 Hz) değişse de dönüş hızları ve ateş efekti süresi aynı kalır.
+        adim = int((time.monotonic() - self._t0) * ANIMASYON_ADIM_HZ)
+        gecen = max(adim - self._tik, 1)
+        self._tik = adim
         if self._atis_efekti > 0:
-            self._atis_efekti -= 1
+            self._atis_efekti = max(0, self._atis_efekti - gecen)
 
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)

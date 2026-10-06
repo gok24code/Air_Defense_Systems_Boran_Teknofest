@@ -16,6 +16,7 @@ except (ImportError, ModuleNotFoundError) as e:
     YOLO_MEVCUT = False
     print(f"[BILGI] ultralytics yuklenemedi - sadece HSV modu: {e}")
 
+from core.constants import MACOS
 from detection.hsv_detector import HSVAyarlari, BeyazAlgilayici, RenkDogrulayici
 
 
@@ -32,7 +33,54 @@ class YoloManager:
             3: "FUZE",
         }
         self.model_yolu = Path(__file__).resolve().parent.parent / model_klasoru / "best.pt"
+        self.cihaz = "cpu"
         self._yukle()
+
+    @staticmethod
+    def _cihaz_sec() -> str:
+        """
+        Cikarim cihazi: CUDA > Apple MPS > CPU.
+        BORAN_YOLO_CIHAZ ortam degiskeni ile zorlanabilir (orn. "cpu", "mps").
+
+        macOS'ta CUDA olmadigi icin eskiden YOLO11m CPU'da kosuyordu (Apple M5'te
+        ~78 ms/kare, tum cekirdekler surekli dolu -> isinma). MPS + FP16 ayni
+        modelde ~16 ms/kare.
+        """
+        try:
+            import torch
+        except Exception:
+            print("[YOLO] torch yuklenemedi - CPU modunda calisiliyor", flush=True)
+            return "cpu"
+
+        zorla = os.environ.get("BORAN_YOLO_CIHAZ", "").strip()
+        if zorla:
+            return zorla
+        if torch.cuda.is_available():
+            return "cuda:0"
+        if MACOS:
+            # Pre/post-processing CPU'da torch thread havuzunu kullanir; tum
+            # cekirdekleri acmak hiz kazandirmadan isi uretiyor.
+            torch.set_num_threads(4)
+            mps = getattr(torch.backends, "mps", None)
+            if mps is not None and mps.is_available():
+                return "mps"
+        return "cpu"
+
+    @property
+    def _half(self) -> bool:
+        return not self.cihaz.startswith("cpu")
+
+    def _isit(self):
+        """Ilk karede MPS/CUDA kernel derleme gecikmesi olmasin diye bos kareyle isinma."""
+        if self.cihaz.startswith("cpu"):
+            return
+        try:
+            bos = np.zeros((640, 640, 3), dtype=np.uint8)
+            for _ in self.model.predict(bos, device=self.cihaz, half=self._half,
+                                        imgsz=640, verbose=False, stream=True):
+                pass
+        except Exception as e:
+            print(f"[YOLO] Isinma atlandi: {e}", flush=True)
 
     def _yukle(self):
         if not YOLO_MEVCUT:
@@ -42,12 +90,7 @@ class YoloManager:
             print(f"[HATA] Model bulunamadi: {self.model_yolu}", flush=True)
             return
 
-        try:
-            import torch
-            cihaz = "cuda:0" if torch.cuda.is_available() else "cpu"
-        except Exception:
-            cihaz = "cpu"
-            print("[YOLO] torch CUDA baslatilamadi - CPU modunda calisiliyor", flush=True)
+        cihaz = self._cihaz_sec()
 
         try:
             self.model = YOLO(str(self.model_yolu))
@@ -60,7 +103,10 @@ class YoloManager:
                 self.model.names.update(self.names)
             except Exception:
                 pass
-            print(f"[YOLOv11] Aktif: {self.model_yolu.name} | Cihaz: {cihaz}", flush=True)
+            self.cihaz = cihaz
+            self._isit()
+            print(f"[YOLOv11] Aktif: {self.model_yolu.name} | Cihaz: {cihaz} | "
+                  f"FP16: {self._half}", flush=True)
         except (RuntimeError, OSError, ValueError) as e:
             print(f"[HATA] YOLOv11 yukleme hatasi: {e}", flush=True)
             traceback.print_exc()
@@ -76,12 +122,14 @@ class YoloManager:
 
         tespitler = []
         try:
-            cihaz = getattr(getattr(self.model, "device", None), "type", "cpu")
+            # device acikca verilmeli: verilmezse ultralytics predictor CUDA
+            # yoksa modeli sessizce CPU'ya geri tasir (MPS kullanilmaz).
             results = self.model.predict(
                 kare,
                 conf=self.guven_esik,
                 verbose=False,
-                half=(cihaz != "cpu"),
+                device=self.cihaz,
+                half=self._half,
                 imgsz=640,
                 stream=True,
             )

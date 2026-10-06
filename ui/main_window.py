@@ -27,6 +27,7 @@ from core.constants import (
     ATES_OLU_BOLGE, ATES_BEKLEME_SURESI,
     SERVO_PIX_DEADZONE, ATES_GUVEN_ESIK,
     HIZ_ONLEME_ESIK_PXPS,
+    FONT_MONO, MACOS, UI_KAMERA_CIZIM_HZ, UI_PANEL_CIZIM_HZ,
 )
 from core.models import Hedef
 from detection.hsv_detector import HSVAyarlari, RenkDogrulayici
@@ -37,7 +38,7 @@ from utils.helpers import SimulasyonMotoru, PerformansLog
 from ui.camera_view import KameraGorunumu
 from ui.radar_panel import RadarWidget, DurumPaneli
 from ui.hsv_panel import HSVAyarPaneli
-from ui.camera_worker import KameraWorker
+from ui.camera_worker import KameraWorker, kamera_ac
 
 
 class AnaEkran(QMainWindow):
@@ -105,6 +106,12 @@ class AnaEkran(QMainWindow):
         self._son_zaman   = time.time()
         self._kare_sayaci = 0
 
+        # ── Çizim seyreltme (bkz. core/constants.py UI_*_CIZIM_HZ) ──
+        self._yeni_kare_var      = False
+        self._son_kamera_cizim   = 0.0
+        self._son_panel_cizim    = 0.0
+        self._debug_cikti        = bool(os.environ.get("BORAN_DEBUG"))
+
         # ── PID ──
         # Buradaki clamp SADECE integral windup'a karşı bir güvenlik sınırıdır
         # (PID çıkışının mantıksız büyümesini önler). Motorun GERÇEKTEN
@@ -138,21 +145,13 @@ class AnaEkran(QMainWindow):
         found = []
         for idx in range(max_cameras):
             try:
-                # Platforma göre backend seç
-                if sys.platform == "win32":
-                    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
-                else:
-                    cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
-
-                if not cap.isOpened():
-                    cap = cv2.VideoCapture(idx)
-
+                cap = kamera_ac(idx)
                 if cap.isOpened():
                     ret, frame = cap.read()
                     cap.release()
                     # Linux'ta V4L2 buffer'ın serbest kalması için bekle
                     # Yoksa hemen ardından açılan Worker "Bad file descriptor" alır
-                    if sys.platform != "win32":
+                    if sys.platform not in ("win32", "darwin"):
                         time.sleep(0.3)
                     if ret:
                         found.append(idx)
@@ -168,7 +167,7 @@ class AnaEkran(QMainWindow):
             self.kamera_worker.stop()
             self.kamera_worker = None
             # Worker kapandıktan sonra V4L2 buffer serbest bırakılsın
-            if sys.platform != "win32":
+            if sys.platform not in ("win32", "darwin"):
                 time.sleep(0.4)
 
         if idx >= len(self._available_cameras):
@@ -180,7 +179,18 @@ class AnaEkran(QMainWindow):
         self.kamera_modu = True
 
     def _on_yeni_kare(self, qimg: QImage, tespitler: list, w: int, h: int):
+        # Worker, GUI bu kareyi bitirene kadar yeni kare işlemez (bkz.
+        # KameraWorker.gui_mesgul) — erken return dahil her yolda serbest bırak.
+        worker = self.sender()
+        try:
+            self._kare_isle(qimg, tespitler, w, h)
+        finally:
+            if isinstance(worker, KameraWorker):
+                worker.kare_tuketildi()
+
+    def _kare_isle(self, qimg: QImage, tespitler: list, w: int, h: int):
         if not self.kamera_modu: return
+        self._yeni_kare_var = True
         # BUG FIX: self.azimut sabit (67.5°, hiç güncellenmiyor) — hedef.aci bu
         # sabite göre hesaplanınca kamera gerçekte nereye dönmüş olursa olsun
         # merkezdeki bir hedef her zaman ~67.5° gösteriliyordu. Radar'ın GÖV
@@ -193,9 +203,9 @@ class AnaEkran(QMainWindow):
         panel_ac = self.hsv_dock.isVisible()
         self.algilayici.debug_aktif = panel_ac
         if panel_ac:
-            self.hsv_panel.maske_widget.image_guncelle(self.algilayici.son_maske)
-            self.hsv_panel.kenar_widget.image_guncelle(self.algilayici.son_edges)
-            self.hsv_panel.kontur_widget.image_guncelle(self.algilayici.son_konturlar)
+            self.hsv_panel.maske_widget.guncelle(self.algilayici.son_maske)
+            self.hsv_panel.kenar_widget.guncelle(self.algilayici.son_edges)
+            self.hsv_panel.kontur_widget.guncelle(self.algilayici.son_konturlar)
 
     # ══════════════════ ARAYÜZ ══════════════════
 
@@ -721,7 +731,9 @@ class AnaEkran(QMainWindow):
         tilt_degisti = _son_tilt is None or abs(self.durum.servo_tilt - _son_tilt) > _OLUBANT
 
         if pan_degisti or tilt_degisti:
-            if tilt_degisti:
+            # Tanılama çıktısı 60 Hz'de terminale basılınca CPU harcıyor;
+            # gerektiğinde BORAN_DEBUG=1 ile açılır.
+            if tilt_degisti and self._debug_cikti:
                 y_arduino = self.seri.TILT_OFFSET_ARDUINO - self.durum.servo_tilt
                 print(f"[Y-DEBUG] delta_y={delta_y:+.1f}px  servo_tilt={self.durum.servo_tilt:+.2f}  -> y_arduino={y_arduino:.1f}")
             self.seri.gonder(self.durum.servo_pan, self.durum.servo_tilt)
@@ -753,7 +765,30 @@ class AnaEkran(QMainWindow):
         self.durum.kamera_modu = self.kamera_modu
         self.durum._ates_hazir = self._ates_hazir
         self.durum.hedefleri_ayarla(hedefler)
-        self.goruntu.update(); self.radar.update(); self.durum.update()
+        self._ciz(simdi)
+
+    def _ciz(self, simdi: float):
+        """
+        Widget'ları yeniden çizer. Windows/Linux'ta her tick (eski davranış).
+        macOS'ta kamera görünümü yeni kare geldikçe (en fazla UI_KAMERA_CIZIM_HZ),
+        radar/durum paneli UI_PANEL_CIZIM_HZ ile çizilir; kontrol döngüsü
+        etkilenmez. Kamera takılırsa HUD donmasın diye 0.25 s'de bir yine çizilir.
+        """
+        if not MACOS:
+            self.goruntu.update(); self.radar.update(); self.durum.update()
+            return
+
+        gecen = simdi - self._son_kamera_cizim
+        kamera_ciz = gecen >= 0.9 / UI_KAMERA_CIZIM_HZ and (
+            not self.kamera_modu or self._yeni_kare_var
+            or self.goruntu._atis_efekti > 0 or gecen >= 0.25)
+        if kamera_ciz:
+            self._yeni_kare_var = False
+            self._son_kamera_cizim = simdi
+            self.goruntu.update()
+        if simdi - self._son_panel_cizim >= 0.9 / UI_PANEL_CIZIM_HZ:
+            self._son_panel_cizim = simdi
+            self.radar.update(); self.durum.update()
 
     def closeEvent(self, event):
         if hasattr(self, 'perf_log'): self.perf_log.kapat()
@@ -763,7 +798,7 @@ class AnaEkran(QMainWindow):
     # ══════════════════ STİL ══════════════════
 
     def _stil_uygula(self):
-        self.setStyleSheet("""
+        self.setStyleSheet(("""
             QMainWindow, QWidget { background-color:#020508; color:#a0d8e8; }
             QLabel { color:#a0d8e8; font-family:Consolas,monospace; font-size:10px; }
             QLabel#bolumBaslik { font-size:9px;font-weight:bold;letter-spacing:3px;
@@ -802,4 +837,4 @@ class AnaEkran(QMainWindow):
             QScrollBar::handle:vertical { background:#0a7a9a;border-radius:5px;min-height:20px; }
             QSpinBox { background:#061218;color:#00d4ff;border:1px solid #0a7a9a;
                 border-radius:3px;padding:3px;font-family:Consolas,monospace; }
-        """)
+        """).replace("Consolas", FONT_MONO))

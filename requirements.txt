@@ -8,3 +8,6 @@ pyserial>=3.5
 ultralytics>=8.0.0
 torch>=2.0.0
 torchvision>=0.15.0
+
+# macOS: App Nap'i kapatmak icin (opsiyonel ama onerilir, bkz. main.py)
+pyobjc-framework-Cocoa>=10.0; sys_platform == "darwin"

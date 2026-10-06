@@ -1,7 +1,23 @@
 """
 Sabitler ve konfigurasyon degerleri.
 """
+import sys
+
 from PyQt6.QtGui import QColor, QFont
+
+MACOS = sys.platform == "darwin"
+
+# ── macOS isi/enerji ayarlari ──
+# Kontrol dongusu (_guncelle: hedef secimi + PID + seri gonderim) her platformda
+# 60 Hz kalir — takip davranisi degismez. macOS'ta yalnizca ekran cizimi ve
+# kamera kare hizi seyreltilir: kamera 30 FPS'te ~30 Hz'den sik cizim yeni bilgi
+# tasimaz, Retina ekranda her cizim tum pencereyi yeniden rasterize eder.
+KAMERA_HEDEF_FPS = 30 if MACOS else 60
+UI_KAMERA_CIZIM_HZ = 30 if MACOS else 60
+UI_PANEL_CIZIM_HZ = 15 if MACOS else 60
+# Animasyonlar (radar taramasi, nisangah donusu) cizim sayisina degil gercek
+# zamana baglidir; bu deger "saniyedeki animasyon adimi"dir (eski 60 Hz hizi).
+ANIMASYON_ADIM_HZ = 60.0
 
 # Azimut sinirlari
 MIN_AZIMUT = 0.0
@@ -80,7 +96,9 @@ EMA_ALPHA = 0.5
 
 # Diger
 KALIBRASYON_DOSYA = "kalibrasyon.json"
-FONT_MONO = "Consolas"
+# Consolas macOS'ta yok; eksik aile Qt'de her acilista yavas font-alias taramasi
+# ve fallback'e yol aciyor. macOS'un yerlesik monospace fontu Menlo.
+FONT_MONO = "Menlo" if MACOS else "Consolas"
 
 # Renk paleti
 COL_BG = QColor("#050505")

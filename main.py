@@ -64,7 +64,43 @@ def _windows_cuda_dll_hazirla():
     print(f"[DLL] CUDA DLL'leri on-yuklendi: {torch_lib}", flush=True)
 
 
+def _macos_hazirla():
+    """
+    macOS'ta torch/ultralytics importundan once cagrilmali.
+    - MPS'te desteklenmeyen nadir bir operator olursa cokmek yerine CPU'ya duser.
+    - OpenCV thread havuzu: varsayilan tum cekirdekler (M5'te 10); kucuk ROI
+      islemleri icin bu kadar thread hiz kazandirmadan uyanma/isi uretiyor.
+    """
+    if sys.platform != "darwin":
+        return
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    import cv2  # pylint: disable=import-outside-toplevel
+    cv2.setNumThreads(4)
+
+
+def _macos_app_nap_kapat():
+    """
+    Pencere arkada/ortulu kaldiginda macOS App Nap, QTimer'lari kisip 60 Hz
+    kontrol dongusunu (PID + seri gonderim) yavaslatabilir. pyobjc kuruluysa
+    App Nap bu surec icin kapatilir (sistem uykusu engellenmez).
+    Donen nesne tutulmali; birakilirsa aktivite sona erer.
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        from Foundation import (  # pylint: disable=import-outside-toplevel
+            NSProcessInfo, NSActivityUserInitiatedAllowingIdleSystemSleep,
+        )
+    except ImportError:
+        print("[MACOS] pyobjc yok - App Nap acik kalabilir "
+              "(pip install pyobjc-framework-Cocoa)", flush=True)
+        return None
+    return NSProcessInfo.processInfo().beginActivityWithOptions_reason_(
+        NSActivityUserInitiatedAllowingIdleSystemSleep, "BORAN takip/kontrol dongusu")
+
+
 _windows_cuda_dll_hazirla()
+_macos_hazirla()
 
 # PyQt6 ve uygulama modulleri DLL duzeltmesinden sonra import edilmeli
 # pylint: disable=wrong-import-position
@@ -76,6 +112,7 @@ def main():
     """Uygulamayi baslatir ve ana pencereyi tam ekran acar."""
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app._app_nap_aktivite = _macos_app_nap_kapat()  # pylint: disable=protected-access
     pencere = AnaEkran()
     pencere.showFullScreen()
     sys.exit(app.exec())
