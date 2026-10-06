@@ -18,6 +18,7 @@ from core.constants import (
     COL_TEXT, COL_PANEL, COL_PANEL_EDGE,
     _FONT_MONO_7, _FONT_MONO_9, _FONT_MONO_10B,
     MIN_AZIMUT, MAX_AZIMUT, MERKEZ_AZIMUT, VARSAYILAN_GOV,
+    ANIMASYON_ADIM_HZ,
 )
 from core.models import Hedef
 
@@ -34,12 +35,14 @@ class RadarWidget(QWidget):
         self.gov    = VARSAYILAN_GOV
         self._hedefler: List[Hedef] = []
         self._tik = 0
+        self._t0 = time.monotonic()
         self.setFixedSize(260, 260)
 
     def hedefleri_ayarla(self, lst): self._hedefler = lst
 
     def paintEvent(self, _event):
-        self._tik += 1
+        # Tarama hızı çizim sayısına değil gerçek zamana bağlı (bkz. ANIMASYON_ADIM_HZ)
+        self._tik = int((time.monotonic() - self._t0) * ANIMASYON_ADIM_HZ)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         s  = min(self.width(), self.height())

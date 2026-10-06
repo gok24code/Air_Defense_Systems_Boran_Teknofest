@@ -32,7 +32,28 @@ class YoloManager:
             3: "FUZE",
         }
         self.model_yolu = Path(__file__).resolve().parent.parent / model_klasoru / "best.pt"
+        self.cihaz = "cpu"
         self._yukle()
+
+    @property
+    def _half(self) -> bool:
+        return not self.cihaz.startswith("cpu")
+
+    def _isit(self):
+        """
+        Ilk gercek karede CUDA context/cuDNN kernel secimi gecikmesi (yuzlerce ms,
+        takipte ilk kilitte "takilma") olmasin diye bos karelerle isinma.
+        """
+        if self.cihaz.startswith("cpu"):
+            return
+        try:
+            bos = np.zeros((720, 1280, 3), dtype=np.uint8)
+            for _ in range(3):
+                for _ in self.model.predict(bos, device=self.cihaz, half=self._half,
+                                            imgsz=640, verbose=False, stream=True):
+                    pass
+        except Exception as e:
+            print(f"[YOLO] Isinma atlandi: {e}", flush=True)
 
     def _yukle(self):
         if not YOLO_MEVCUT:
@@ -45,6 +66,10 @@ class YoloManager:
         try:
             import torch
             cihaz = "cuda:0" if torch.cuda.is_available() else "cpu"
+            if cihaz != "cpu":
+                # Giris boyutu sabit (640): cuDNN her katman icin en hizli
+                # konvolusyon algoritmasini bir kez secip onbellege alir.
+                torch.backends.cudnn.benchmark = True
         except Exception:
             cihaz = "cpu"
             print("[YOLO] torch CUDA baslatilamadi - CPU modunda calisiliyor", flush=True)
@@ -60,7 +85,10 @@ class YoloManager:
                 self.model.names.update(self.names)
             except Exception:
                 pass
-            print(f"[YOLOv11] Aktif: {self.model_yolu.name} | Cihaz: {cihaz}", flush=True)
+            self.cihaz = cihaz
+            self._isit()
+            print(f"[YOLOv11] Aktif: {self.model_yolu.name} | Cihaz: {cihaz} | "
+                  f"FP16: {self._half}", flush=True)
         except (RuntimeError, OSError, ValueError) as e:
             print(f"[HATA] YOLOv11 yukleme hatasi: {e}", flush=True)
             traceback.print_exc()
@@ -76,12 +104,14 @@ class YoloManager:
 
         tespitler = []
         try:
-            cihaz = getattr(getattr(self.model, "device", None), "type", "cpu")
+            # device acikca veriliyor: her cagrida model.device'tan cihaz
+            # cozumlemeye gerek kalmaz, predictor modeli baska cihaza tasimaz.
             results = self.model.predict(
                 kare,
                 conf=self.guven_esik,
                 verbose=False,
-                half=(cihaz != "cpu"),
+                device=self.cihaz,
+                half=self._half,
                 imgsz=640,
                 stream=True,
             )

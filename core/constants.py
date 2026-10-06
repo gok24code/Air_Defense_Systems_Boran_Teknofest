@@ -3,6 +3,19 @@ Sabitler ve konfigurasyon degerleri.
 """
 from PyQt6.QtGui import QColor, QFont
 
+# ── Kamera ve cizim hizlari ──
+# Kontrol dongusu (_guncelle: hedef secimi + PID + seri gonderim) 60 Hz kalir —
+# takip davranisi degismez. Yalnizca ekran cizimi seyreltilir: kamera gorunumu
+# sadece yeni kare geldiginde (en fazla UI_KAMERA_CIZIM_HZ), radar/durum paneli
+# UI_PANEL_CIZIM_HZ ile cizilir. Yeni kare yokken 1280x720 goruntuyu tekrar
+# olceklemek GUI thread'inde bosuna CPU harciyor.
+KAMERA_HEDEF_FPS = 60
+UI_KAMERA_CIZIM_HZ = 60
+UI_PANEL_CIZIM_HZ = 30
+# Animasyonlar (radar taramasi, nisangah donusu) cizim sayisina degil gercek
+# zamana baglidir; bu deger "saniyedeki animasyon adimi"dir (eski 60 Hz hizi).
+ANIMASYON_ADIM_HZ = 60.0
+
 # Azimut sinirlari
 MIN_AZIMUT = 0.0
 MAX_AZIMUT = 135.0

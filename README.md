@@ -323,6 +323,16 @@ Sistem tek bir optimize edilmiş **Hibrit** modda çalışır (arayüzden SADECE
 | **Toplam Pipeline** | 25-40 FPS (hibrit mod, GPU)             |
 | **GUI Thread**      | Bağımsız — kamera thread ile donma yok  |
 
+### 🪟 Windows performans ayarları
+
+Takip ve kontrol mantığı değişmedi; kontrol döngüsü (hedef seçimi, PID, seri gönderim) 60 Hz'de çalışmaya devam ediyor.
+
+- **YOLO:** Cihaz `predict` çağrısına açıkça veriliyor. CUDA'da `cudnn.benchmark` açık. Açılışta boş karelerle ısınma yapılıyor; böylece ilk kilitte CUDA/cuDNN hazırlık gecikmesi yaşanmıyor.
+- **Kamera:** GUI önceki kareyi işlemeden yeni kare için YOLO çalışmıyor. Kuyruk birikmediği için takip hep en taze kareyle yapılıyor. Atlanan kareler decode edilmeden (`grab`) atılıyor ve kare RGB dönüşümü olmadan doğrudan QImage'e veriliyor.
+- **Çizim:** Kamera görünümü yalnızca yeni kare geldiğinde çiziliyor (en fazla 60 Hz). Radar ve durum paneli 30 Hz'de çiziliyor. Animasyonlar gerçek zamana bağlı.
+- **Konsol:** `[Y-DEBUG]` satırları yalnızca `BORAN_DEBUG=1` ile basılıyor. Windows konsoluna 60 Hz'de yazmak GUI thread'ini yavaşlatıyordu.
+- **Düzeltme:** Kamera açıkken HSV paneli açılınca oluşan çökme (`image_guncelle` → `guncelle`) giderildi.
+
 ---
 
 ## ⚠️ Bilinen Notlar

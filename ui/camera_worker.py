@@ -11,8 +11,21 @@ import cv2
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QImage
 
+from core.constants import KAMERA_HEDEF_FPS
 from detection.hybrid_detector import HibritAlgilayici
 from tracking.tracker import HedefTakipMotoru
+
+
+def kamera_ac(idx: int) -> cv2.VideoCapture:
+    """Platforma uygun backend ile kamerayı açar; olmazsa varsayılan backend'e düşer."""
+    # Linux'ta CAP_DSHOW yok — platforma göre backend seç
+    if sys.platform == "win32":
+        cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+    else:
+        cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
+    if not cap.isOpened():
+        cap = cv2.VideoCapture(idx)
+    return cap
 
 
 class KameraWorker(QThread):
@@ -31,22 +44,25 @@ class KameraWorker(QThread):
         self.takip      = takip
         self.aynala     = aynala
         self.running    = True
+        # GUI önceki kareyi henüz işlemediyse yeni kare işlenmez/gönderilmez.
+        # Aksi halde kuyruklu sinyaller birikir: GUI gerçek zamanın gerisinde
+        # kalır (takip eski kareye göre yapılır) ve hiç gösterilmeyecek kareler
+        # için boşuna YOLO çalışır.
+        self.gui_mesgul = False
+
+    def kare_tuketildi(self):
+        """GUI kareyi işleyince çağırır (GUI thread'inden)."""
+        self.gui_mesgul = False
 
     def stop(self):
         self.running = False
         self.wait()
 
     def run(self):
-        # Linux'ta CAP_DSHOW yok — platforma göre backend seç
-        if sys.platform == "win32":
-            cap = cv2.VideoCapture(self.idx, cv2.CAP_DSHOW)
-        else:
+        if sys.platform != "win32":
             # Linux: detect() sonrası V4L2 buffer serbest bırakılması için bekle
             time.sleep(0.5)
-            cap = cv2.VideoCapture(self.idx, cv2.CAP_V4L2)
-
-        if not cap.isOpened():
-            cap = cv2.VideoCapture(self.idx)
+        cap = kamera_ac(self.idx)
         if not cap.isOpened():
             print(f"[HATA] Kamera {self.idx} açılamadı!")
             return
@@ -56,7 +72,7 @@ class KameraWorker(QThread):
         cap.set(cv2.CAP_PROP_FRAME_WIDTH,  1280)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT,  720)
         cap.set(cv2.CAP_PROP_BUFFERSIZE,      1)
-        cap.set(cv2.CAP_PROP_FPS,            60)
+        cap.set(cv2.CAP_PROP_FPS,             KAMERA_HEDEF_FPS)
         try:
             backend = cap.getBackendName()
         except Exception:
@@ -75,9 +91,15 @@ class KameraWorker(QThread):
         )
 
         while self.running:
-            ok, kare = cap.read()
-            if not ok or kare is None:
+            # grab() kareyi tampondan alır ama decode etmez. GUI meşgulken
+            # gelen kareler böyle ucuzca atılır; tampon da hep taze kalır.
+            if not cap.grab():
                 self.msleep(50); continue
+            if self.gui_mesgul:
+                continue
+            ok, kare = cap.retrieve()
+            if not ok or kare is None:
+                continue
 
             if self.aynala:
                 kare = cv2.flip(kare, 1)
@@ -85,10 +107,12 @@ class KameraWorker(QThread):
             uzak_mod = self.takip.uzak_nesneler_var if self.takip else False
             tespitler = self.algilayici.algila(kare, uzak_nesneler=uzak_mod)
 
-            rgb = cv2.cvtColor(kare, cv2.COLOR_BGR2RGB)
-            h, w, ch = rgb.shape
-            qimg = QImage(rgb.data, w, h, ch*w,
-                          QImage.Format.Format_RGB888).copy()
+            # BGR888 doğrudan QImage'e: ayrı bir cvtColor(BGR2RGB) tam-kare
+            # kopyası gerekmez.
+            h, w, ch = kare.shape
+            qimg = QImage(kare.data, w, h, ch*w,
+                          QImage.Format.Format_BGR888).copy()
+            self.gui_mesgul = True
             self.yeni_kare_hazir.emit(qimg, tespitler, w, h)
 
         cap.release()
