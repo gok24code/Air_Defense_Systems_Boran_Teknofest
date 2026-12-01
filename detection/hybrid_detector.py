@@ -17,11 +17,12 @@ except (ImportError, ModuleNotFoundError) as e:
     print(f"[BILGI] ultralytics yuklenemedi - sadece HSV modu: {e}")
 
 from core.constants import MACOS
+from core.paths import model_dosya_yolu, proje_koku
 from detection.hsv_detector import HSVAyarlari, BeyazAlgilayici, RenkDogrulayici
 
 
 class YoloManager:
-    """YOLOv11 model yoneticisi: weights/best.pt yukler ve inference yapar."""
+    """YOLOv11 model yoneticisi: ~/Documents/BORAN/weights/best.pt yukler ve inference yapar."""
 
     def __init__(self, model_klasoru="weights", guven_esik=0.45):
         self.guven_esik = guven_esik
@@ -32,7 +33,9 @@ class YoloManager:
             2: "UH60 BLACKHAWK",
             3: "FUZE",
         }
-        self.model_yolu = Path(__file__).resolve().parent.parent / model_klasoru / "best.pt"
+        birincil = model_dosya_yolu()
+        yedek = proje_koku() / model_klasoru / "best.pt"
+        self.model_yolu = birincil if birincil.is_file() else (yedek if yedek.is_file() else birincil)
         self.cihaz = "cpu"
         self._yukle()
 

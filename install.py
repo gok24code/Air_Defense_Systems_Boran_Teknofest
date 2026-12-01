@@ -67,10 +67,43 @@ def kur():
     calistir([py, "-m", "pip", "install", "ultralytics"])
 
 
+def model_hazirla():
+    print("\n== 4/4: YOLO Modeli (Documents/BORAN/weights/best.pt) ==")
+    from core.config import r2_ayarlarini_yukle
+    from core.paths import model_dosya_yolu, yerel_verileri_goc_et
+    from utils.r2_sync import model_indir_otomatik
+
+    yerel_verileri_goc_et()
+    hedef = model_dosya_yolu()
+    if hedef.is_file() and hedef.stat().st_size > 0:
+        print(f"[MODEL] Hazir: {hedef}")
+        return
+
+    ayarlar = r2_ayarlarini_yukle()
+    if not ayarlar.model_kaynagi_hazir:
+        print(f"[UYARI] {hedef} bulunamadi ve R2 API / model_url tanimli degil.")
+        print("        ~/Documents/BORAN/config/r2_config.json icine R2 API bilgilerini ekleyebilirsiniz.")
+        return
+
+    print(f"[MODEL] R2'den indiriliyor -> {hedef}")
+    son_yuzde = [-1]
+
+    def _ilerleme(indirilen: int, toplam: int):
+        if toplam > 0:
+            yuzde = int((indirilen / toplam) * 100)
+            if yuzde >= son_yuzde[0] + 10 or yuzde == 100:
+                son_yuzde[0] = yuzde
+                print(f"  %{yuzde:3d} ({indirilen / 1048576:.1f} / {toplam / 1048576:.1f} MB)", flush=True)
+
+    ok, mesaj = model_indir_otomatik(hedef, ayarlar, ilerleme_cb=_ilerleme)
+    print(f"[MODEL] {mesaj}")
+
+
 def dogrula():
     print("\n== DOGRULAMA ==")
+    from core.paths import model_dosya_yolu
 
-    weights = ROOT / "weights" / "best.pt"
+    weights = model_dosya_yolu()
     if not weights.exists():
         print(f"[UYARI] {weights} bulunamadi - YOLO modeli yuklenemeyecek, HSV-only modda calisilacak.")
         return
@@ -97,12 +130,13 @@ def dogrula():
     try:
         from ultralytics import YOLO
         YOLO(str(weights))
-        print(f"[DOGRULAMA] YOLO modeli basariyla yuklendi: {weights.name}")
+        print(f"[DOGRULAMA] YOLO modeli basariyla yuklendi: {weights}")
     except Exception as e:
         print(f"[HATA] YOLO modeli yuklenemedi: {e}")
 
 
 if __name__ == "__main__":
     kur()
+    model_hazirla()
     dogrula()
     print("\nKurulum tamamlandi.")

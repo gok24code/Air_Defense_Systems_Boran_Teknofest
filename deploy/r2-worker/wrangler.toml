@@ -1,0 +1,10 @@
+name = "boran-r2-worker"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[[r2_buckets]]
+binding = "BORAN_BUCKET"
+bucket_name = "boran-storage"
+
+# Guvenlik icin token'i buraya yazmak yerine su komutla secret olarak ekle:
+#   npx wrangler secret put UPLOAD_TOKEN

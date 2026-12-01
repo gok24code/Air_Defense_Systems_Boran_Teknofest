@@ -30,6 +30,7 @@ from core.constants import (
     FONT_MONO, MACOS, UI_KAMERA_CIZIM_HZ, UI_PANEL_CIZIM_HZ,
 )
 from core.models import Hedef
+from core.paths import proje_koku
 from detection.hsv_detector import HSVAyarlari, RenkDogrulayici
 from detection.hybrid_detector import YoloManager, HibritAlgilayici
 from tracking.tracker import HedefTakipMotoru, PIDKontrolcu
@@ -51,9 +52,9 @@ class AnaEkran(QMainWindow):
         screen = QApplication.primaryScreen().geometry()
         self.resize(int(screen.width()*0.95), int(screen.height()*0.95))
 
-        ikon = os.path.join(os.path.dirname(__file__), "..", "logo.png")
-        if os.path.exists(ikon):
-            self.setWindowIcon(QIcon(ikon))
+        ikon = proje_koku() / "logo.png"
+        if ikon.is_file():
+            self.setWindowIcon(QIcon(str(ikon)))
 
         # ── Algılama & Takip ──
         self.hsv_ayar          = HSVAyarlari()
@@ -127,8 +128,8 @@ class AnaEkran(QMainWindow):
         self._ates_hazir = False
         self._merkez_giris_zamani: Optional[float] = None
 
-        # ── Performans Log ──
-        self.perf_log = PerformansLog(aktif=True)
+        # ── Performans Log (5 dk periyotlu tek JSON + R2 sync) ──
+        self.perf_log = PerformansLog(aktif=True, cihaz_bilgisi=self.yolo_algilayici.cihaz)
 
         # ── Zamanlayıcı ~60 FPS ──
         self._zamanlayici = QTimer(self)

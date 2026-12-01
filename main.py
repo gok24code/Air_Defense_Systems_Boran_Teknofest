@@ -14,6 +14,13 @@ import os
 import site
 import sys
 from pathlib import Path
+import cv2  # pylint: disable=import-outside-toplevel
+
+# PyQt6 ve uygulama modulleri DLL duzeltmesinden sonra import edilmeli
+# pylint: disable=wrong-import-position
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+from ui.main_window import AnaEkran  # noqa: E402
+from ui.model_downloader import model_hazirla_gui  # noqa: E402
 
 
 def _windows_cuda_dll_hazirla():
@@ -74,7 +81,6 @@ def _macos_hazirla():
     if sys.platform != "darwin":
         return
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
-    import cv2  # pylint: disable=import-outside-toplevel
     cv2.setNumThreads(4)
 
 
@@ -102,17 +108,13 @@ def _macos_app_nap_kapat():
 _windows_cuda_dll_hazirla()
 _macos_hazirla()
 
-# PyQt6 ve uygulama modulleri DLL duzeltmesinden sonra import edilmeli
-# pylint: disable=wrong-import-position
-from PyQt6.QtWidgets import QApplication  # noqa: E402
-from ui.main_window import AnaEkran  # noqa: E402
-
 
 def main():
-    """Uygulamayi baslatir ve ana pencereyi tam ekran acar."""
+    """Uygulamayi baslatir, gerekirse R2'den modeli indirir ve ana pencereyi acar."""
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app._app_nap_aktivite = _macos_app_nap_kapat()  # pylint: disable=protected-access
+    model_hazirla_gui()
     pencere = AnaEkran()
     pencere.showFullScreen()
     sys.exit(app.exec())

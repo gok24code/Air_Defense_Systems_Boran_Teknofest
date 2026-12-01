@@ -5,7 +5,11 @@ import sys
 
 from PyQt6.QtGui import QColor, QFont
 
+from core.paths import kalibrasyon_dosya_yolu
+
 MACOS = sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
+LINUX = not MACOS and not WINDOWS
 
 # ── macOS isi/enerji ayarlari ──
 # Kontrol dongusu (_guncelle: hedef secimi + PID + seri gonderim) her platformda
@@ -95,10 +99,9 @@ TRAIL_DECAY_RATE = 0.92
 EMA_ALPHA = 0.5
 
 # Diger
-KALIBRASYON_DOSYA = "kalibrasyon.json"
-# Consolas macOS'ta yok; eksik aile Qt'de her acilista yavas font-alias taramasi
-# ve fallback'e yol aciyor. macOS'un yerlesik monospace fontu Menlo.
-FONT_MONO = "Menlo" if MACOS else "Consolas"
+KALIBRASYON_DOSYA = str(kalibrasyon_dosya_yolu())
+# Consolas macOS/Linux'ta yok; eksik aile Qt'de yavas font-alias taramasina yol acar.
+FONT_MONO = "Menlo" if MACOS else ("Consolas" if WINDOWS else "DejaVu Sans Mono")
 
 # Renk paleti
 COL_BG = QColor("#050505")

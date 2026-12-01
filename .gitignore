@@ -1,3 +1,37 @@
 CLAUDE.md
 .message
 .claude
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Build & Paketleme
+build/
+dist/
+*.spec.bak
+deploy/output/
+deploy/r2-worker/node_modules/
+deploy/r2-worker/.wrangler/
+
+# Model agirliklari ve runtime verileri (R2 ve Documents/BORAN uzerinden yonetilir)
+weights/*.pt
+weights/*.onnx
+weights/*.engine
+runtime/
+kalibrasyon.json
+
+# Gizli R2 ayarlari (asla commit edilmez, derleme aninda pakete gomulur)
+r2_config.json
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
+Thumbs.db
