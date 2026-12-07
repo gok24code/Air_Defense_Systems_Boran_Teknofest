@@ -11,7 +11,12 @@ import cv2
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QImage
 
-from core.constants import KAMERA_HEDEF_FPS, MACOS
+from core.constants import (
+    KAMERA_HEDEF_FPS,
+    KAMERA_HEDEF_GENISLIK,
+    KAMERA_HEDEF_YUKSEKLIK,
+    MACOS,
+)
 from detection.hybrid_detector import HibritAlgilayici
 from tracking.tracker import HedefTakipMotoru
 
@@ -68,8 +73,8 @@ class KameraWorker(QThread):
             return
 
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH,  1280)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT,  720)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH,  KAMERA_HEDEF_GENISLIK)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, KAMERA_HEDEF_YUKSEKLIK)
         cap.set(cv2.CAP_PROP_BUFFERSIZE,      1)
         cap.set(cv2.CAP_PROP_FPS,             KAMERA_HEDEF_FPS)
         try:

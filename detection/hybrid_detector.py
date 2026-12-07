@@ -16,7 +16,14 @@ except (ImportError, ModuleNotFoundError) as e:
     YOLO_MEVCUT = False
     print(f"[BILGI] ultralytics yuklenemedi - sadece HSV modu: {e}")
 
-from core.constants import MACOS
+from core.constants import (
+    KAMERA_HEDEF_GENISLIK,
+    KAMERA_HEDEF_YUKSEKLIK,
+    MACOS,
+    REFERANS_GENISLIK,
+    WINDOWS,
+    YOLO_IMGSZ,
+)
 from core.paths import model_dosya_yolu, proje_koku
 from detection.hsv_detector import HSVAyarlari, BeyazAlgilayici, RenkDogrulayici
 
@@ -37,7 +44,42 @@ class YoloManager:
         yedek = proje_koku() / model_klasoru / "best.pt"
         self.model_yolu = birincil if birincil.is_file() else (yedek if yedek.is_file() else birincil)
         self.cihaz = "cpu"
+        self.imgsz = 640
         self._yukle()
+
+    @staticmethod
+    def _imgsz_sec(cihaz: str) -> int:
+        """
+        YOLO giris boyutunu belirler:
+        - BORAN_YOLO_IMGSZ ortam degiskeni (32'nin kati, >=320) her seyi ezer.
+        - Windows + CUDA: YOLO_IMGSZ (1280) -> 1920x1080 kamerada tam 1.5x kucultme
+          (bilinear aliasing yok, 16:9 rect letterbox ile 1280x736 tensor).
+        - CPU veya macOS/Linux: 640.
+        """
+        zorla = os.environ.get("BORAN_YOLO_IMGSZ", "").strip()
+        if zorla:
+            try:
+                deger = int(zorla)
+                if deger >= 320 and deger % 32 == 0:
+                    return deger
+            except ValueError:
+                pass
+        if WINDOWS and cihaz.startswith("cuda"):
+            return YOLO_IMGSZ
+        return 640
+
+    @staticmethod
+    def _cuda_optimize_et(cihaz: str):
+        """Sabit kamera boyutunda cuDNN kernel otomatik secimi ve TF32 ivmelenmesi."""
+        if not cihaz.startswith("cuda"):
+            return
+        try:
+            import torch
+            torch.backends.cudnn.benchmark = True
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+        except Exception:
+            pass
 
     @staticmethod
     def _cihaz_sec() -> str:
@@ -74,13 +116,15 @@ class YoloManager:
         return not self.cihaz.startswith("cpu")
 
     def _isit(self):
-        """Ilk karede MPS/CUDA kernel derleme gecikmesi olmasin diye bos kareyle isinma."""
+        """Ilk karede CUDA/MPS kernel derleme ve cuDNN benchmark gecikmesini onler."""
         if self.cihaz.startswith("cpu"):
             return
         try:
-            bos = np.zeros((640, 640, 3), dtype=np.uint8)
+            # Gercek 16:9 kamera boyutunda isinma: rect=True letterbox uretimdeki
+            # birebir ayni tensoru (Windows: 736x1280, macOS/Linux: 384x640) benchmark eder.
+            bos = np.zeros((KAMERA_HEDEF_YUKSEKLIK, KAMERA_HEDEF_GENISLIK, 3), dtype=np.uint8)
             for _ in self.model.predict(bos, device=self.cihaz, half=self._half,
-                                        imgsz=640, verbose=False, stream=True):
+                                        imgsz=self.imgsz, verbose=False, stream=True):
                 pass
         except Exception as e:
             print(f"[YOLO] Isinma atlandi: {e}", flush=True)
@@ -94,6 +138,8 @@ class YoloManager:
             return
 
         cihaz = self._cihaz_sec()
+        imgsz = self._imgsz_sec(cihaz)
+        self._cuda_optimize_et(cihaz)
 
         try:
             self.model = YOLO(str(self.model_yolu))
@@ -107,9 +153,10 @@ class YoloManager:
             except Exception:
                 pass
             self.cihaz = cihaz
+            self.imgsz = imgsz
             self._isit()
             print(f"[YOLOv11] Aktif: {self.model_yolu.name} | Cihaz: {cihaz} | "
-                  f"FP16: {self._half}", flush=True)
+                  f"FP16: {self._half} | imgsz: {self.imgsz}", flush=True)
         except (RuntimeError, OSError, ValueError) as e:
             print(f"[HATA] YOLOv11 yukleme hatasi: {e}", flush=True)
             traceback.print_exc()
@@ -133,19 +180,24 @@ class YoloManager:
                 verbose=False,
                 device=self.cihaz,
                 half=self._half,
-                imgsz=640,
+                imgsz=self.imgsz,
                 stream=True,
             )
+            model_names = getattr(self.model, "names", {})
             for r in results:
-                if not r.boxes:
+                if r.boxes is None or len(r.boxes) == 0:
                     continue
-                for b in r.boxes:
-                    x1, y1, x2, y2 = b.xyxy[0].cpu().numpy().astype(int)
-                    cls_id = int(b.cls[0])
-                    sinif = self.names.get(cls_id, getattr(self.model, "names", {}).get(cls_id, "obj"))
+                # Tum kutulari tek seferde CPU'ya cek: kutu basina 3 ayri
+                # CUDA senkronizasyon bekleyisini (3*N sync) 1'e indirir.
+                xyxy = r.boxes.xyxy.cpu().numpy().astype(int)
+                confs = r.boxes.conf.cpu().numpy()
+                clss = r.boxes.cls.cpu().numpy().astype(int)
+                for (x1, y1, x2, y2), conf, cls_id in zip(xyxy, confs, clss):
+                    cid = int(cls_id)
+                    sinif = self.names.get(cid, model_names.get(cid, "obj"))
                     tespitler.append((
-                        x1, y1, x2 - x1, y2 - y1,
-                        float(b.conf[0]), sinif, "YOLOv11",
+                        int(x1), int(y1), int(x2 - x1), int(y2 - y1),
+                        float(conf), sinif, "YOLOv11",
                     ))
         except Exception as e:
             print(f"[HATA] Inference hatasi: {e}", flush=True)
@@ -193,7 +245,8 @@ class HibritAlgilayici:
     def _balon_adayi_sec(self, balon_sonuclar: List[Tuple],
                          x1_exp: int, y1_exp: int,
                          roi_w: int, roi_h: int,
-                         yolo_box: Tuple[int, int, int, int]):
+                         yolo_box: Tuple[int, int, int, int],
+                         olcek: float = 1.0):
         if not balon_sonuclar:
             return None
 
@@ -245,7 +298,7 @@ class HibritAlgilayici:
             track_score = 0.0
             if self._son_balon_merkez is not None:
                 sx, sy = self._son_balon_merkez
-                track_gate = max(60.0, min(180.0, max(bw, bh) * 0.45))
+                track_gate = max(60.0 * olcek, min(180.0 * olcek, max(bw, bh) * 0.45))
                 track_score = max(0.0, 1.0 - math.hypot(hsv_cx - sx, hsv_cy - sy) / track_gate)
 
             score = (
@@ -287,6 +340,7 @@ class HibritAlgilayici:
             return []
 
         fh, fw = kare.shape[:2]
+        olcek = max(fw, 1) / REFERANS_GENISLIK
         final = []
         balon_kilit_bulundu = False
 
@@ -313,7 +367,7 @@ class HibritAlgilayici:
                 balon_sonuclar = self.hsv_algilayici.beyaz_algila(roi)
                 balon_adayi = self._balon_adayi_sec(
                     balon_sonuclar, x1_exp, y1_exp, roi.shape[1], roi.shape[0],
-                    (bx, by, bw, bh))
+                    (bx, by, bw, bh), olcek=olcek)
 
             if balon_adayi:
                 target_x = balon_adayi["x"]

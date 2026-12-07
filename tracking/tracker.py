@@ -9,7 +9,7 @@ from typing import Dict, List
 import cv2
 import numpy as np
 
-from core.constants import EMA_ALPHA, PID_KD, PID_KI, PID_KP
+from core.constants import EMA_ALPHA, PID_KD, PID_KI, PID_KP, REFERANS_GENISLIK
 from core.models import Hedef
 from detection.hsv_detector import HSVAyarlari
 
@@ -141,6 +141,7 @@ class HedefTakipMotoru:
 
     def guncelle(self, tespitler, azimut, gov, gen, yuk, dikey_gov=45.0):
         eslenmis: set = set()
+        olcek = max(gen, 1) / REFERANS_GENISLIK
 
         for hedef in self.hedefler:
             en_yakin, en_d = -1, float("inf")
@@ -164,10 +165,10 @@ class HedefTakipMotoru:
                     self.esleme_mesafe_uzak
                     if hedef.id in self._uzak_nesneler
                     else self.esleme_mesafe
-                )
+                ) * olcek
                 if self._hassas_kilit(hedef.kilit_tipi) or self._hassas_kilit(t_kilit_tipi):
                     lock_s = self._lock_ozellikleri.get(hedef.id, 0.0)
-                    esleme_dist = min(esleme_dist, 150.0 - min(lock_s, 1.0) * 55.0)
+                    esleme_dist = min(esleme_dist, (150.0 - min(lock_s, 1.0) * 55.0) * olcek)
                 if d < en_d and d < esleme_dist:
                     en_d, en_yakin = d, ti
 
@@ -192,7 +193,7 @@ class HedefTakipMotoru:
                     self._konum_gecmisi[hedef.id] = deque(maxlen=8)
                 self._konum_gecmisi[hedef.id].append((raw_cx, raw_cy, time.time()))
 
-                mes = self._mesafe(t[4])
+                mes = self._mesafe(t[4], olcek)
                 is_uzak = mes >= self._hsv.mesafe_esik_uzak
                 if is_uzak:
                     self._uzak_nesneler.add(hedef.id)
@@ -283,7 +284,7 @@ class HedefTakipMotoru:
                 genislik=t[2],
                 yukseklik=t[3],
                 alan=t[4],
-                mesafe_tahmini=self._mesafe(t[4]),
+                mesafe_tahmini=self._mesafe(t[4], olcek),
                 aci=self._px_aci(cx, azimut, gov, gen),
                 yukselti_aci=self._px_yukselti(cy, yuk, dikey_gov),
                 tehdit=renk in ("kirmizi", "beyaz"),
@@ -329,8 +330,10 @@ class HedefTakipMotoru:
     def _px_yukselti(py, yuk, dikey_gov=45.0):
         return ((yuk / 2.0 - py) / max(yuk / 2.0, 1)) * (dikey_gov / 2.0)
 
-    def _mesafe(self, alan):
-        return self._hsv.mesafe_k / math.sqrt(max(alan, 1))
+    def _mesafe(self, alan, olcek: float = 1.0):
+        # Ayni fiziksel hedef 1.5x buyuk cozunurlukte 1.5^2 alan kaplar;
+        # sqrt(alan) 1.5x buyudugu icin pay olcek ile carpilip mesafe sabit tutulur.
+        return (self._hsv.mesafe_k * olcek) / math.sqrt(max(alan, 1))
 
     @property
     def uzak_nesneler_var(self):

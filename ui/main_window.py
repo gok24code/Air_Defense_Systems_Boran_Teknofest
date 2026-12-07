@@ -27,6 +27,7 @@ from core.constants import (
     ATES_OLU_BOLGE, ATES_BEKLEME_SURESI,
     SERVO_PIX_DEADZONE, ATES_GUVEN_ESIK,
     HIZ_ONLEME_ESIK_PXPS,
+    KAMERA_HEDEF_GENISLIK, KAMERA_HEDEF_YUKSEKLIK, REFERANS_GENISLIK,
     FONT_MONO, MACOS, UI_KAMERA_CIZIM_HZ, UI_PANEL_CIZIM_HZ,
 )
 from core.models import Hedef
@@ -585,8 +586,11 @@ class AnaEkran(QMainWindow):
         # ── Delta (Piksel Hatası) ──
         delta_x = delta_y = 0.0
         frame_edge_risk   = 0.0
-        frame_w = self.goruntu._kare.width()  if (self.kamera_modu and self.goruntu._kare) else 1280
-        frame_h = self.goruntu._kare.height() if (self.kamera_modu and self.goruntu._kare) else 720
+        frame_w = self.goruntu._kare.width()  if (self.kamera_modu and self.goruntu._kare) else KAMERA_HEDEF_GENISLIK
+        frame_h = self.goruntu._kare.height() if (self.kamera_modu and self.goruntu._kare) else KAMERA_HEDEF_YUKSEKLIK
+        # 720p (1280px) referansina gore dinamik piksel olcegi (1080p'de 1.5x):
+        # tum piksel esikleri farkli cozunurluklerde ayni acisal karsiligi korur.
+        px_olcek = max(frame_w, 1) / REFERANS_GENISLIK
         onleme_x, onleme_y = frame_w/2.0, frame_h/2.0
 
         if oncelikli_hedef:
@@ -599,7 +603,7 @@ class AnaEkran(QMainWindow):
                 # sag-sola sallanir. (BUG FIX)
                 gecikme = 0.15
                 hiz_buyukluk = math.hypot(oncelikli_hedef.hiz_x, oncelikli_hedef.hiz_y)
-                if hiz_buyukluk >= HIZ_ONLEME_ESIK_PXPS:
+                if hiz_buyukluk >= HIZ_ONLEME_ESIK_PXPS * px_olcek:
                     onleme_x = oncelikli_hedef.x + oncelikli_hedef.hiz_x * gecikme
                     onleme_y = oncelikli_hedef.y + oncelikli_hedef.hiz_y * gecikme
                 else:
@@ -612,7 +616,7 @@ class AnaEkran(QMainWindow):
                 et = frame_w * 0.15
                 if abs(delta_x) > et or abs(delta_y) > frame_h*0.15:
                     hn = math.hypot(oncelikli_hedef.hiz_x, oncelikli_hedef.hiz_y)
-                    if hn > 60:
+                    if hn > 60.0 * px_olcek:
                         frame_edge_risk = min(1.0, (abs(delta_x)/et)**1.5)
             else:
                 delta_x = (oncelikli_hedef.aci - self.durum.servo_pan) * (frame_w / self.gov)
@@ -626,8 +630,9 @@ class AnaEkran(QMainWindow):
 
             # Piksel uzayında ölü bölge: deadzone içindeyse hareketi sıfırla
             # Küçük salınımları PID'e sokmadan önce yoksay → hunting önlenir
-            eff_dx = 0.0 if abs(delta_x) < SERVO_PIX_DEADZONE else delta_x
-            eff_dy = 0.0 if abs(delta_y) < SERVO_PIX_DEADZONE else delta_y
+            servo_deadzone = SERVO_PIX_DEADZONE * px_olcek
+            eff_dx = 0.0 if abs(delta_x) < servo_deadzone else delta_x
+            eff_dy = 0.0 if abs(delta_y) < servo_deadzone else delta_y
 
             # Normalize et: ±1.0 (ekran boyutundan bağımsız, tüm kamera çözünürlüklerinde aynı davranış)
             # Yakınlık tabanlı yavaşlama bu normalizasyon sayesinde otomatik çalışır:
@@ -688,8 +693,9 @@ class AnaEkran(QMainWindow):
         if oncelikli_hedef and self.kamera_modu:
             ls = self.takip._lock_ozellikleri.get(oncelikli_hedef.id, 0.0)
             adap_bekle = ATES_BEKLEME_SURESI * (1.0 - ls*0.4)
-            merkezde   = (abs(delta_x) <= ATES_OLU_BOLGE and
-                          abs(delta_y) <= ATES_OLU_BOLGE)
+            ates_olu_bolge = ATES_OLU_BOLGE * px_olcek
+            merkezde   = (abs(delta_x) <= ates_olu_bolge and
+                          abs(delta_y) <= ates_olu_bolge)
             if merkezde:
                 if self._merkez_giris_zamani is None:
                     self._merkez_giris_zamani = simdi

@@ -19,6 +19,18 @@ LINUX = not MACOS and not WINDOWS
 KAMERA_HEDEF_FPS = 30 if MACOS else 60
 UI_KAMERA_CIZIM_HZ = 30 if MACOS else 60
 UI_PANEL_CIZIM_HZ = 15 if MACOS else 60
+
+# ── Platforma gore kamera cozunurlugu ve YOLO giris boyutu ──
+# Windows (NVIDIA CUDA): 1920x1080 kamera + imgsz=1280 -> tam 1.5x kucultme
+# (2x alti oldugu icin bilinear aliasing olusmaz; HSV ROI tam 1080p'den kesilir).
+# macOS / Linux: 1280x720 + imgsz=640 -> tam 2.0x kucultme (isi/enerji dengesi).
+KAMERA_HEDEF_GENISLIK = 1920 if WINDOWS else 1280
+KAMERA_HEDEF_YUKSEKLIK = 1080 if WINDOWS else 720
+YOLO_IMGSZ = 1280 if WINDOWS else 640
+# Piksel tabanli sabitlerin (ATES_OLU_BOLGE, SERVO_PIX_DEADZONE, esleme_mesafe,
+# mesafe_k vb.) kalibre edildigi referans kare genisligi; farkli cozunurluklerde
+# olcek = frame_w / REFERANS_GENISLIK ile acisal tutarlilik korunur.
+REFERANS_GENISLIK = 1280.0
 # Animasyonlar (radar taramasi, nisangah donusu) cizim sayisina degil gercek
 # zamana baglidir; bu deger "saniyedeki animasyon adimi"dir (eski 60 Hz hizi).
 ANIMASYON_ADIM_HZ = 60.0
